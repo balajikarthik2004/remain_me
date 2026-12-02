@@ -1,6 +1,6 @@
 """
-🐾 Desktop Puppy — Real Cute Puppy Desktop Companion & Stealth Anti-Idle Widget
-A delightful, animated desktop puppy companion with undetectable Win32 anti-idle utilities.
+🐾 Desktop Puppy — Real Cute Puppy Desktop Companion & Awake Mode
+A delightful, animated desktop puppy companion with Windows Awake mode.
 
 Features:
 - Real Cute Puppy: 4x supersampled, anti-aliased golden puppy with soulful eyes,
@@ -8,7 +8,7 @@ Features:
 - 4 Expressive Poses: Sit/Idle (blinking & breathing), Walk (bouncy trot), Wag (ecstatic joy with hearts), Sleep (cozy donut with Zzz).
 - Interactive Kawaii Speech Bubble: Friendly thoughts, woofs, and status updates above puppy.
 - Modern Windows 11 UI: Glassmorphic notification slider, sleek capsule status badge, high-res tray icon.
-- Undetectable Anti-Idle: Native Win32 SendInput (ctypes), hardware scancodes, smooth Bezier curves.
+- Awake mode keeps Windows and the display awake.
 - Global Hotkeys: Ctrl+B (Toggle Awake), Ctrl+Shift+Q (Hide/Show Puppy).
 - Customizable Size: Small (default 92px - compact), Tiny (76px), Medium (110px).
 
@@ -24,31 +24,7 @@ import ctypes
 import ctypes.wintypes
 import sys
 import os
-import hashlib
-
-# ══════════════════════════════════════════════════════════════════════
-#  SINGLE INSTANCE — mutex prevents duplicates
-# ══════════════════════════════════════════════════════════════════════
-
-MUTEX_NAME = "Global\\WinSvcHelper_" + hashlib.md5(
-    os.path.abspath(__file__).encode()).hexdigest()[:12]
-
-def ensure_single_instance():
-    k32 = ctypes.windll.kernel32
-    mutex = k32.CreateMutexW(None, True, MUTEX_NAME)
-    if k32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
-        try:
-            import subprocess
-            subprocess.Popen('taskkill /F /IM pythonw.exe 2>nul',
-                shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            time.sleep(1.5)
-            k32.CloseHandle(mutex)
-            mutex = k32.CreateMutexW(None, True, MUTEX_NAME)
-        except Exception:
-            pass
-    return mutex
-
-INSTANCE_MUTEX = ensure_single_instance()
+from companion_windows import APP_MUTEX, AwakeMode, CompanionInstance
 
 # ══════════════════════════════════════════════════════════════════════
 #  DEPENDENCIES — install silently if missing
@@ -75,45 +51,7 @@ except ImportError:
 # ══════════════════════════════════════════════════════════════════════
 
 user32 = ctypes.windll.user32
-kernel32 = ctypes.windll.kernel32
 
-ES_CONTINUOUS       = 0x80000000
-ES_SYSTEM_REQUIRED  = 0x00000001
-ES_DISPLAY_REQUIRED = 0x00000002
-
-def prevent_sleep():
-    kernel32.SetThreadExecutionState(
-        ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
-
-def allow_sleep():
-    kernel32.SetThreadExecutionState(ES_CONTINUOUS)
-
-INPUT_MOUSE    = 0
-INPUT_KEYBOARD = 1
-MOUSEEVENTF_MOVE = 0x0001
-KEYEVENTF_KEYUP  = 0x0002
-KEYEVENTF_SCANCODE = 0x0008
-
-class MOUSEINPUT(ctypes.Structure):
-    _fields_ = [("dx", ctypes.c_long), ("dy", ctypes.c_long),
-                ("mouseData", ctypes.c_ulong), ("dwFlags", ctypes.c_ulong),
-                ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
-
-class KEYBDINPUT(ctypes.Structure):
-    _fields_ = [("wVk", ctypes.c_ushort), ("wScan", ctypes.c_ushort),
-                ("dwFlags", ctypes.c_ulong), ("time", ctypes.c_ulong),
-                ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
-
-class INPUT_UNION(ctypes.Union):
-    _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT)]
-
-class INPUT(ctypes.Structure):
-    _fields_ = [("type", ctypes.c_ulong), ("union", INPUT_UNION)]
-
-def _send(inputs):
-    n = len(inputs)
-    arr = (INPUT * n)(*inputs)
-    user32.SendInput(n, ctypes.byref(arr), ctypes.sizeof(INPUT))
 
 def get_cursor_pos():
     pt = ctypes.wintypes.POINT()
@@ -122,57 +60,6 @@ def get_cursor_pos():
 
 def get_screen_size():
     return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
-
-def move_mouse_relative(dx, dy):
-    inp = INPUT()
-    inp.type = INPUT_MOUSE
-    inp.union.mi.dx = dx
-    inp.union.mi.dy = dy
-    inp.union.mi.dwFlags = MOUSEEVENTF_MOVE
-    inp.union.mi.mouseData = 0
-    inp.union.mi.time = 0
-    inp.union.mi.dwExtraInfo = None
-    _send([inp])
-
-def move_mouse_smooth(dx, dy, steps=None):
-    dist = math.sqrt(dx*dx + dy*dy)
-    if steps is None:
-        steps = max(4, min(18, int(dist / 2)))
-    cx_off = random.uniform(-3, 3)
-    cy_off = random.uniform(-3, 3)
-    px, py = 0.0, 0.0
-    for i in range(1, steps + 1):
-        t = i / steps
-        bx = 2*(1-t)*t*cx_off + t*t*dx
-        by = 2*(1-t)*t*cy_off + t*t*dy
-        sx, sy = round(bx - px), round(by - py)
-        if sx or sy:
-            move_mouse_relative(sx, sy)
-        px += sx
-        py += sy
-        time.sleep(random.uniform(0.008, 0.025))
-
-def press_key_scancode(scan):
-    down = INPUT(); down.type = INPUT_KEYBOARD
-    down.union.ki.wVk = 0; down.union.ki.wScan = scan
-    down.union.ki.dwFlags = KEYEVENTF_SCANCODE
-    down.union.ki.time = 0; down.union.ki.dwExtraInfo = None
-    up = INPUT(); up.type = INPUT_KEYBOARD
-    up.union.ki.wVk = 0; up.union.ki.wScan = scan
-    up.union.ki.dwFlags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP
-    up.union.ki.time = 0; up.union.ki.dwExtraInfo = None
-    _send([down])
-    time.sleep(random.uniform(0.03, 0.08))
-    _send([up])
-
-def press_harmless_key():
-    press_key_scancode(random.choice([0x2A, 0x36, 0x1D]))  # Shift/Ctrl
-
-WM_HOTKEY     = 0x0312
-MOD_CONTROL   = 0x0002
-MOD_SHIFT     = 0x0004
-HOTKEY_TOGGLE = 1
-HOTKEY_HIDE   = 2
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -783,80 +670,6 @@ class StatusBadge:
 
 
 # ══════════════════════════════════════════════════════════════════════
-#  JIGGLER ENGINE — 100% Undetectable Native Win32
-# ══════════════════════════════════════════════════════════════════════
-
-class JigglerEngine:
-    def __init__(self):
-        self.active = False
-        self.thread = None
-
-    def start(self):
-        self.active = True
-        if self.thread is None or not self.thread.is_alive():
-            self.thread = threading.Thread(target=self._loop, daemon=True)
-            self.thread.start()
-
-    def stop(self):
-        self.active = False
-
-    def _loop(self):
-        while self.active:
-            wait = random.uniform(45, 90)
-            slept = 0
-            while slept < wait and self.active:
-                time.sleep(0.5)
-                slept += 0.5
-            if not self.active: break
-            prevent_sleep()
-            action = random.choice(["mouse", "mouse", "key", "both"])
-            if action in ("mouse", "both"):
-                dx = random.randint(-4, 4) or 1
-                dy = random.randint(-3, 3)
-                move_mouse_smooth(dx, dy)
-                time.sleep(random.uniform(0.1, 0.4))
-                move_mouse_smooth(-dx, -dy)
-            if action in ("key", "both"):
-                time.sleep(random.uniform(0.05, 0.3))
-                press_harmless_key()
-            if random.random() < 0.25:
-                time.sleep(random.uniform(0.5, 2.0))
-                tiny = random.randint(-2, 2)
-                move_mouse_relative(tiny, 0)
-                time.sleep(random.uniform(0.05, 0.15))
-                move_mouse_relative(-tiny, 0)
-
-
-# ══════════════════════════════════════════════════════════════════════
-#  AUTO-START — Windows Startup VBS Launcher
-# ══════════════════════════════════════════════════════════════════════
-
-def install_autostart():
-    try:
-        startup = os.path.join(os.environ.get("APPDATA", ""),
-                               r"Microsoft\Windows\Start Menu\Programs\Startup")
-        if not os.path.isdir(startup): return
-        script_path = os.path.abspath(__file__)
-        vbs_path = os.path.join(startup, "DesktopWidget.vbs")
-        needs_write = True
-        if os.path.exists(vbs_path):
-            with open(vbs_path, "r") as f:
-                if script_path in f.read():
-                    needs_write = False
-        if needs_write:
-            vbs = (
-                'Set WshShell = CreateObject("WScript.Shell")\n'
-                f'WshShell.Run """pythonw"" ""{script_path}""", 0, False\n'
-            )
-            with open(vbs_path, "w") as f:
-                f.write(vbs)
-    except Exception:
-        pass
-
-install_autostart()
-
-
-# ══════════════════════════════════════════════════════════════════════
 #  HIGH-RES TRAY ICON
 # ══════════════════════════════════════════════════════════════════════
 
@@ -927,7 +740,7 @@ class DesktopPuppy:
         "Medium": (110, 100)
     }
 
-    def __init__(self):
+    def __init__(self, instance=None):
         self.root = tk.Tk()
         self.root.withdraw()
 
@@ -972,7 +785,7 @@ class DesktopPuppy:
         self.bubble_timer = 0
         self.show_bubbles = True
 
-        self.jiggler = JigglerEngine()
+        self.jiggler = AwakeMode()
         self.notifier = NotificationManager(self.root, sw, sh)
         self.badge = StatusBadge(self.root, sw, sh, on_toggle=self.toggle_jiggler)
 
@@ -999,7 +812,14 @@ class DesktopPuppy:
         self.say("Woof! ♡", duration=30)
         self.pick_new_state()
         self.animate()
+        if instance:
+            instance.watch(self.root, self.show_companion)
         self.root.mainloop()
+
+    def show_companion(self):
+        if not self.visible:
+            self.toggle_visibility()
+        self.root.lift()
 
     def set_size_mode(self, name):
         """Changes the puppy size smoothly."""
@@ -1139,15 +959,11 @@ class DesktopPuppy:
         self.target_x = None
 
     def toggle_jiggler(self):
-        if self.jiggler.active:
-            self.jiggler.stop()
-            allow_sleep()
+        if not self.jiggler.set_active(not self.jiggler.active):
             self.notifier.show(mode_on=False)
             self.badge.show(active=False)
             self.say("Rest mode ~ 💤", 30)
         else:
-            prevent_sleep()
-            self.jiggler.start()
             self.notifier.show(mode_on=True)
             self.badge.show(active=True)
             self.say("Awake Mode ON! ⚡", 35)
@@ -1155,8 +971,7 @@ class DesktopPuppy:
 
     def quit_app(self):
         self.running = False
-        self.jiggler.stop()
-        allow_sleep()
+        self.jiggler.set_active(False)
         try: self.tray_icon.stop()
         except Exception: pass
         try:
@@ -1302,7 +1117,8 @@ class DesktopPuppy:
 
 if __name__ == "__main__":
     try:
-        DesktopPuppy()
+        with CompanionInstance(APP_MUTEX + ".Puppy") as instance:
+            if instance.primary:
+                DesktopPuppy(instance=instance)
     except KeyboardInterrupt:
-        allow_sleep()
         sys.exit(0)

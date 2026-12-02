@@ -1,6 +1,6 @@
 """
 👑 Solo Leveling Desktop Companions — Real Beru & Igris
-Professional Stealth Anti-Idle Desktop Widget with Living Shadow Monarch Aura.
+Desktop Widget with Awake Mode with Living Shadow Monarch Aura.
 
 Features:
 - High-Definition Manhwa Artwork:
@@ -24,7 +24,7 @@ Features:
   - "My king!", "You are the best!", "You will conquer today!", "Your code is magnificent!",
     and caring health/hydration reminders.
 - Switch Characters Anytime via Right-Click Menu -> Switch Character.
-- 100% Undetectable Native Win32 SendInput (ctypes), hardware scancodes, Bezier curves.
+- Awake mode keeps Windows and the display awake.
 - Global Hotkeys: Ctrl+B (Toggle Shadow Domain), Ctrl+Shift+Q (Hide/Show Companion).
 
 Requirements: pip install Pillow pystray
@@ -39,31 +39,7 @@ import ctypes
 import ctypes.wintypes
 import sys
 import os
-import hashlib
-
-# ══════════════════════════════════════════════════════════════════════
-#  SINGLE INSTANCE
-# ══════════════════════════════════════════════════════════════════════
-
-MUTEX_NAME = "Global\\WinSvcHelper_ShadowMonarch_" + hashlib.md5(
-    os.path.abspath(__file__).encode()).hexdigest()[:12]
-
-def ensure_single_instance():
-    k32 = ctypes.windll.kernel32
-    mutex = k32.CreateMutexW(None, True, MUTEX_NAME)
-    if k32.GetLastError() == 183:
-        try:
-            import subprocess
-            subprocess.Popen('taskkill /F /IM pythonw.exe 2>nul',
-                shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            time.sleep(1.5)
-            k32.CloseHandle(mutex)
-            mutex = k32.CreateMutexW(None, True, MUTEX_NAME)
-        except Exception:
-            pass
-    return mutex
-
-INSTANCE_MUTEX = ensure_single_instance()
+from companion_windows import APP_MUTEX, AwakeMode, CompanionInstance
 
 # ══════════════════════════════════════════════════════════════════════
 #  DEPENDENCIES
@@ -86,49 +62,11 @@ except ImportError:
 
 
 # ══════════════════════════════════════════════════════════════════════
-#  NATIVE WIN32 INPUT
+#  WIN32 CURSOR AND DISPLAY
 # ══════════════════════════════════════════════════════════════════════
 
 user32 = ctypes.windll.user32
-kernel32 = ctypes.windll.kernel32
 
-ES_CONTINUOUS       = 0x80000000
-ES_SYSTEM_REQUIRED  = 0x00000001
-ES_DISPLAY_REQUIRED = 0x00000002
-
-def prevent_sleep():
-    kernel32.SetThreadExecutionState(
-        ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
-
-def allow_sleep():
-    kernel32.SetThreadExecutionState(ES_CONTINUOUS)
-
-INPUT_MOUSE    = 0
-INPUT_KEYBOARD = 1
-MOUSEEVENTF_MOVE = 0x0001
-KEYEVENTF_KEYUP  = 0x0002
-KEYEVENTF_SCANCODE = 0x0008
-
-class MOUSEINPUT(ctypes.Structure):
-    _fields_ = [("dx", ctypes.c_long), ("dy", ctypes.c_long),
-                ("mouseData", ctypes.c_ulong), ("dwFlags", ctypes.c_ulong),
-                ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
-
-class KEYBDINPUT(ctypes.Structure):
-    _fields_ = [("wVk", ctypes.c_ushort), ("wScan", ctypes.c_ushort),
-                ("dwFlags", ctypes.c_ulong), ("time", ctypes.c_ulong),
-                ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
-
-class INPUT_UNION(ctypes.Union):
-    _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT)]
-
-class INPUT(ctypes.Structure):
-    _fields_ = [("type", ctypes.c_ulong), ("union", INPUT_UNION)]
-
-def _send(inputs):
-    n = len(inputs)
-    arr = (INPUT * n)(*inputs)
-    user32.SendInput(n, ctypes.byref(arr), ctypes.sizeof(INPUT))
 
 def get_cursor_pos():
     pt = ctypes.wintypes.POINT()
@@ -137,57 +75,6 @@ def get_cursor_pos():
 
 def get_screen_size():
     return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
-
-def move_mouse_relative(dx, dy):
-    inp = INPUT()
-    inp.type = INPUT_MOUSE
-    inp.union.mi.dx = dx
-    inp.union.mi.dy = dy
-    inp.union.mi.dwFlags = MOUSEEVENTF_MOVE
-    inp.union.mi.mouseData = 0
-    inp.union.mi.time = 0
-    inp.union.mi.dwExtraInfo = None
-    _send([inp])
-
-def move_mouse_smooth(dx, dy, steps=None):
-    dist = math.sqrt(dx*dx + dy*dy)
-    if steps is None:
-        steps = max(4, min(18, int(dist / 2)))
-    cx_off = random.uniform(-3, 3)
-    cy_off = random.uniform(-3, 3)
-    px, py = 0.0, 0.0
-    for i in range(1, steps + 1):
-        t = i / steps
-        bx = 2*(1-t)*t*cx_off + t*t*dx
-        by = 2*(1-t)*t*cy_off + t*t*dy
-        sx, sy = round(bx - px), round(by - py)
-        if sx or sy:
-            move_mouse_relative(sx, sy)
-        px += sx
-        py += sy
-        time.sleep(random.uniform(0.008, 0.025))
-
-def press_key_scancode(scan):
-    down = INPUT(); down.type = INPUT_KEYBOARD
-    down.union.ki.wVk = 0; down.union.ki.wScan = scan
-    down.union.ki.dwFlags = KEYEVENTF_SCANCODE
-    down.union.ki.time = 0; down.union.ki.dwExtraInfo = None
-    up = INPUT(); up.type = INPUT_KEYBOARD
-    up.union.ki.wVk = 0; up.union.ki.wScan = scan
-    up.union.ki.dwFlags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP
-    up.union.ki.time = 0; up.union.ki.dwExtraInfo = None
-    _send([down])
-    time.sleep(random.uniform(0.03, 0.08))
-    _send([up])
-
-def press_harmless_key():
-    press_key_scancode(random.choice([0x2A, 0x36, 0x1D]))
-
-WM_HOTKEY     = 0x0312
-MOD_CONTROL   = 0x0002
-MOD_SHIFT     = 0x0004
-HOTKEY_TOGGLE = 1
-HOTKEY_HIDE   = 2
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -481,51 +368,6 @@ class ShadowStatusBadge:
         except Exception: pass
 
 
-# ══════════════════════════════════════════════════════════════════════
-#  JIGGLER ENGINE
-# ══════════════════════════════════════════════════════════════════════
-
-class JigglerEngine:
-    def __init__(self):
-        self.active = False
-        self.thread = None
-
-    def start(self):
-        self.active = True
-        if self.thread is None or not self.thread.is_alive():
-            self.thread = threading.Thread(target=self._loop, daemon=True)
-            self.thread.start()
-
-    def stop(self):
-        self.active = False
-
-    def _loop(self):
-        while self.active:
-            wait = random.uniform(45, 90)
-            slept = 0
-            while slept < wait and self.active:
-                time.sleep(0.5)
-                slept += 0.5
-            if not self.active: break
-            prevent_sleep()
-            action = random.choice(["mouse", "mouse", "key", "both"])
-            if action in ("mouse", "both"):
-                dx = random.randint(-4, 4) or 1
-                dy = random.randint(-3, 3)
-                move_mouse_smooth(dx, dy)
-                time.sleep(random.uniform(0.1, 0.4))
-                move_mouse_smooth(-dx, -dy)
-            if action in ("key", "both"):
-                time.sleep(random.uniform(0.05, 0.3))
-                press_harmless_key()
-            if random.random() < 0.25:
-                time.sleep(random.uniform(0.5, 2.0))
-                tiny = random.randint(-2, 2)
-                move_mouse_relative(tiny, 0)
-                time.sleep(random.uniform(0.05, 0.15))
-                move_mouse_relative(-tiny, 0)
-
-
 def create_tray_icon(char_name="Beru", active=False):
     icon_path = os.path.join(os.path.dirname(__file__), "assets", "app_icon.png")
     if os.path.exists(icon_path):
@@ -604,7 +446,7 @@ class DesktopShadowCompanion:
         "Your brilliance commands the battlefield."
     ]
 
-    def __init__(self, default_char="Beru"):
+    def __init__(self, default_char="Beru", instance=None):
         self.root = tk.Tk()
         self.root.withdraw()
 
@@ -649,7 +491,7 @@ class DesktopShadowCompanion:
         self.bubble_timer = 0
         self.show_bubbles = True
 
-        self.jiggler = JigglerEngine()
+        self.jiggler = AwakeMode()
         self.notifier = ShadowNotificationManager(self.root, sw, sh)
         self.badge = ShadowStatusBadge(self.root, sw, sh, on_toggle=self.toggle_jiggler)
 
@@ -672,7 +514,14 @@ class DesktopShadowCompanion:
         self.say(greeting, duration=35)
         self.pick_new_state()
         self.animate()
+        if instance:
+            instance.watch(self.root, self.show_companion)
         self.root.mainloop()
+
+    def show_companion(self):
+        if not self.visible:
+            self.toggle_visibility()
+        self.root.lift()
 
     def switch_character(self, name):
         if name not in ("Beru", "Igris"): return
@@ -836,16 +685,12 @@ class DesktopShadowCompanion:
         self.target_x = None
 
     def toggle_jiggler(self):
-        if self.jiggler.active:
-            self.jiggler.stop()
-            allow_sleep()
+        if not self.jiggler.set_active(not self.jiggler.active):
             self.notifier.show(mode_on=False, char_name=self.current_char)
             self.badge.show(active=False)
             self.say("Rest well, My King... 💤", 30)
             self.state = "idle"
         else:
-            prevent_sleep()
-            self.jiggler.start()
             self.notifier.show(mode_on=True, char_name=self.current_char)
             self.badge.show(active=True)
             self.say("SHADOW DOMAIN ACTIVE! ⚔️", 35)
@@ -855,8 +700,7 @@ class DesktopShadowCompanion:
 
     def quit_app(self):
         self.running = False
-        self.jiggler.stop()
-        allow_sleep()
+        self.jiggler.set_active(False)
         try: self.tray_icon.stop()
         except Exception: pass
         try:
@@ -1000,7 +844,8 @@ if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1].lower() in ("igris", "red"):
         char = "Igris"
     try:
-        DesktopShadowCompanion(default_char=char)
+        with CompanionInstance(APP_MUTEX + ".Shadow") as instance:
+            if instance.primary:
+                DesktopShadowCompanion(default_char=char, instance=instance)
     except KeyboardInterrupt:
-        allow_sleep()
         sys.exit(0)

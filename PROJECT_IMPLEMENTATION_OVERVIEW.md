@@ -20,7 +20,7 @@
 9. [Companion 4: 🐱 Cute Cat (Playful Calico Kitty)](#9-companion-4-🐱-cute-cat-playful-calico-kitty)
 10. [Companion 5: 🕷️ Spider-Man (Friendly Neighborhood Desktop Hero)](#10-companion-5-🕷️-spider-man-friendly-neighborhood-desktop-hero)
 11. [Companion 6: 🌐 3D Three.js WebGL Engine (`desktop_beru_3d.html`)](#11-companion-6-🌐-3d-threejs-webgl-engine-desktop_beru_3dhtml)
-12. [The Shared Stealth Anti-Idle & Automation Engine](#12-the-shared-stealth-anti-idle--automation-engine)
+12. [Awake Mode](#12-awake-mode)
 13. [Comprehensive Controls & Hotkeys Master Table](#13-comprehensive-controls--hotkeys-master-table)
 14. [Launchers & Verification Tools](#14-launchers--verification-tools)
 
@@ -37,7 +37,7 @@ This software suite is an **enterprise-grade Windows desktop companion, habit re
    * **Cute Cat** (Purring calico kitty with floating heart animations)
    * **Spider-Man** (Classic web-slinger with pendulum web swings, wall-crawling on monitor borders, and thwip blasts)
 2. **Health & Habit Reminders**: Gentle automated and on-demand prompts for hydration (drinking water), posture stretching, 20-20-20 eye strain relief, and rest breaks tailored to each companion's personality, with configurable intervals (15m, 30m, 45m, 60m).
-3. **Undetectable Anti-Idle Workstation Engine**: An enterprise-grade stealth automation layer simulating natural human input with Win32 hardware scancodes and cubic Bezier curves, keeping your workstation active without triggering idle timeouts.
+3. **Awake mode** keeps Windows and the display awake until the mode is turned off or the app exits.
 
 ---
 
@@ -231,12 +231,9 @@ Users can adjust the automated reminder frequency via **Right-Click ➔ `⏰ Rem
 
 ---
 
-## 12. The Shared Stealth Anti-Idle & Automation Engine
+## 12. Awake Mode
 
-* **Windows Native `SendInput` API**: Low-level `ctypes` calling `user32.dll!SendInput` directly, bypassing userland hooks.
-* **Physical Hardware Scancodes**: Sends extended physical keyboard scancodes (`VK_F15` / `0x8E` dummy signals) that have zero visual output or side effects in IDEs, games, or terminals.
-* **Humanized Cubic Bezier Trajectories**: Mouse movements follow randomized cubic Bezier curves with variable velocity, micro-jitters, and natural overshoot.
-* **Multi-Monitor Safe**: Computes coordinates across multi-monitor virtual screens without clipping.
+The app uses the Windows `SetThreadExecutionState` API to keep the system and display awake. Turning off Awake mode restores Windows' normal power management.
 
 ---
 
@@ -244,7 +241,7 @@ Users can adjust the automated reminder frequency via **Right-Click ➔ `⏰ Rem
 
 | Action | Control / Shortcut | Behavior |
 |---|---|---|
-| **Toggle Awake / Domain** | `Ctrl + B` | Starts stealth anti-idle; surges particle aura |
+| **Toggle Awake / Domain** | `Ctrl + B` | Toggles the Windows keep-awake request and updates the companion's animation |
 | **Floor Gravity (Bottom Roam)** | `Ctrl + G` | Gravity pulls pet to bottom floor; roams strictly along taskbar |
 | **Sit Silently (Stay in Place)** | `Ctrl + S` | Freezes motion in place; all reminders & comments stay 100% active |
 | **Summon / Hide Pet** | `Ctrl + Shift + Q` | Hides window (keeps tray active) or restores it |

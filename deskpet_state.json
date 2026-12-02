@@ -25,13 +25,34 @@
       "done": false
     }
   ],
-  "character": "Puppy",
-  "size_name": "Tiny",
-  "show_bubbles": true,
-  "x": 1052,
-  "y": 513,
-  "reminders_enabled": true,
+  "character": "Pip",
+  "size_name": "Medium",
+  "show_bubbles": false,
+  "x": 1640,
+  "y": 842,
+  "reminders_enabled": false,
   "reminder_interval_mins": 15,
-  "gravity_enabled": true,
-  "sit_silently": true
+  "gravity_enabled": false,
+  "sit_silently": false,
+  "reminder_intervals": {
+    "water": 25,
+    "posture": 30,
+    "eye": 20,
+    "walk": 60,
+    "coffee": 60
+  },
+  "reduced_motion": false,
+  "shortcuts": {
+    "awake": "Ctrl+B",
+    "visibility": "Ctrl+Shift+Q",
+    "gravity": "Ctrl+G",
+    "sit": ""
+  },
+  "focus_minutes": 25,
+  "monitor": "\\\\.\\DISPLAY1",
+  "monitor_offset": [
+    1640,
+    842
+  ],
+  "robot_finish": "Lagoon"
 }

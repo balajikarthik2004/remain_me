@@ -6,165 +6,39 @@ Unified Flagship Desktop Companion featuring:
 - 🐱 Cute Calico Cat (Pointy ears, twitching whiskers, emerald eyes, purring, bat paws)
 - 🕷️ The Amazing Spider-Man (Web throwing thwip!, web swinging, wall crawling on screen edges)
 - 🐶 Cute Golden Puppy (4x AA procedural renderer, wagging tail, floppy ears, sweet woofs)
+- 🤖 Pip (spring-animated robot with six actions and six finishes)
 - 🪟 Windows 10 Light Mode Context Menu (Snug submenu alignment, 1px border, hover highlight, checkmarks)
 - ⏰ Configurable Reminder System (15m, 30m, 45m, 60m intervals for Water, Posture, Eye Relief, Walk, Coffee)
 - 💬 Full-Display Speech Bubbles (Dynamic bounding box, multi-line auto-wrap, zero word clipping)
 - 👤 Professional System Tray Menu (Grouped Character submenu, Reminders submenu, live status)
-- 🛡️ Enterprise-Grade Stealth Anti-Idle Engine (SendInput, hardware scancodes, Bezier curves)
+- 🛡️ Awake mode keeps Windows and the display awake
 - ⌨️ Global Hotkeys: Ctrl+B (Awake Mode / Shadow Domain), Ctrl+Shift+Q (Hide / Show)
 """
 
 import tkinter as tk
+from tkinter import ttk
 import random
 import math
 import time
 import threading
-import ctypes
-import ctypes.wintypes
 import sys
 import os
 import json
-import hashlib
 import argparse
+from collections import deque
+from pathlib import Path
 
-# ══════════════════════════════════════════════════════════════════════
-#  SINGLE INSTANCE MUTEX
-# ══════════════════════════════════════════════════════════════════════
+from PIL import Image, ImageDraw, ImageTk, ImageFont
+import pystray
 
-MUTEX_NAME = "Global\\WinSvcHelper_DesktopCompanionMaster_" + hashlib.md5(
-    os.path.abspath(__file__).encode()).hexdigest()[:12]
-
-def ensure_single_instance():
-    k32 = ctypes.windll.kernel32
-    mutex = k32.CreateMutexW(None, True, MUTEX_NAME)
-    if k32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
-        try:
-            import subprocess
-            subprocess.Popen('taskkill /F /IM pythonw.exe 2>nul',
-                shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            time.sleep(1.2)
-            k32.CloseHandle(mutex)
-            mutex = k32.CreateMutexW(None, True, MUTEX_NAME)
-        except Exception:
-            pass
-    return mutex
-
-INSTANCE_MUTEX = ensure_single_instance()
-
-# ══════════════════════════════════════════════════════════════════════
-#  DEPENDENCY RESOLUTION
-# ══════════════════════════════════════════════════════════════════════
-
-def _pip(pkg):
-    os.system(f'"{sys.executable}" -m pip install {pkg} --quiet')
-
-try:
-    from PIL import Image, ImageDraw, ImageTk, ImageFont
-except ImportError:
-    _pip("Pillow")
-    from PIL import Image, ImageDraw, ImageTk, ImageFont
-
-try:
-    import pystray
-except ImportError:
-    _pip("pystray")
-    import pystray
-
-try:
-    from desktop_puppy import PuppyRenderer
-except Exception:
-    PuppyRenderer = None
-
-# ══════════════════════════════════════════════════════════════════════
-#  NATIVE WIN32 HARDWARE INPUT & STEALTH ANTI-IDLE
-# ══════════════════════════════════════════════════════════════════════
-
-user32 = ctypes.windll.user32
-kernel32 = ctypes.windll.kernel32
-
-ES_CONTINUOUS       = 0x80000000
-ES_SYSTEM_REQUIRED  = 0x00000001
-ES_DISPLAY_REQUIRED = 0x00000002
-
-def prevent_sleep():
-    kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
-
-def allow_sleep():
-    kernel32.SetThreadExecutionState(ES_CONTINUOUS)
-
-INPUT_MOUSE    = 0
-INPUT_KEYBOARD = 1
-MOUSEEVENTF_MOVE = 0x0001
-KEYEVENTF_KEYUP  = 0x0002
-KEYEVENTF_SCANCODE = 0x0008
-
-class MOUSEINPUT(ctypes.Structure):
-    _fields_ = [("dx", ctypes.c_long), ("dy", ctypes.c_long),
-                ("mouseData", ctypes.c_ulong), ("dwFlags", ctypes.c_ulong),
-                ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
-
-class KEYBDINPUT(ctypes.Structure):
-    _fields_ = [("wVk", ctypes.c_ushort), ("wScan", ctypes.c_ushort),
-                ("dwFlags", ctypes.c_ulong), ("time", ctypes.c_ulong),
-                ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
-
-class INPUT_UNION(ctypes.Union):
-    _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT)]
-
-class INPUT(ctypes.Structure):
-    _fields_ = [("type", ctypes.c_ulong), ("u", INPUT_UNION)]
-
-def send_hardware_key(scancode=0x8E):  # VK_F15 extended dummy key
-    inp_down = INPUT()
-    inp_down.type = INPUT_KEYBOARD
-    inp_down.u.ki.wScan = scancode
-    inp_down.u.ki.dwFlags = KEYEVENTF_SCANCODE
-
-    inp_up = INPUT()
-    inp_up.type = INPUT_KEYBOARD
-    inp_up.u.ki.wScan = scancode
-    inp_up.u.ki.dwFlags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP
-
-    arr = (INPUT * 2)(inp_down, inp_up)
-    user32.SendInput(2, arr, ctypes.sizeof(INPUT))
-
-def send_relative_mouse(dx, dy):
-    inp = INPUT()
-    inp.type = INPUT_MOUSE
-    inp.u.mi.dx = int(dx)
-    inp.u.mi.dy = int(dy)
-    inp.u.mi.dwFlags = MOUSEEVENTF_MOVE
-    user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
-
-def human_bezier_motion(total_dx, total_dy, steps=18):
-    if steps < 4:
-        send_relative_mouse(total_dx, total_dy)
-        return
-    p0 = (0.0, 0.0)
-    p3 = (float(total_dx), float(total_dy))
-    jitter_scale = max(6.0, (total_dx**2 + total_dy**2)**0.25 * 1.5)
-    p1 = (p3[0] * 0.35 + random.uniform(-jitter_scale, jitter_scale),
-          p3[1] * 0.20 + random.uniform(-jitter_scale, jitter_scale))
-    p2 = (p3[0] * 0.65 + random.uniform(-jitter_scale, jitter_scale),
-          p3[1] * 0.80 + random.uniform(-jitter_scale, jitter_scale))
-
-    last_x, last_y = 0.0, 0.0
-    for i in range(1, steps + 1):
-        t = i / steps
-        u = 1.0 - t
-        tt = t * t
-        uu = u * u
-        cur_x = uu * u * p0[0] + 3 * uu * t * p1[0] + 3 * u * tt * p2[0] + tt * t * p3[0]
-        cur_y = uu * u * p0[1] + 3 * uu * t * p1[1] + 3 * u * tt * p2[1] + tt * t * p3[1]
-        cur_x += random.uniform(-0.6, 0.6)
-        cur_y += random.uniform(-0.6, 0.6)
-        dx = int(round(cur_x - last_x))
-        dy = int(round(cur_y - last_y))
-        if dx != 0 or dy != 0:
-            send_relative_mouse(dx, dy)
-        last_x += dx
-        last_y += dy
-        time.sleep(random.uniform(0.007, 0.016))
+from companion_reminders import CARE_LABELS, SNOOZE_MINUTES, CareSchedule, read_care_preferences
+from companion_settings import SettingsWindow
+from companion_robot import DEFAULT_FINISH, ROBOT_ACTIONS, ROBOT_FINISHES, render_pip
+from companion_windows import (
+    AwakeMode, CompanionInstance, GlobalHotkeys, HOTKEY_DEFAULTS, enable_monitor_dpi_awareness,
+    move_window, nearest_work_area, work_areas,
+)
+from desktop_puppy import PuppyRenderer
 
 # ══════════════════════════════════════════════════════════════════════
 #  WINDOWS 10 LIGHT MODE CONTEXT MENU (SNUG SUBMENU POSITIONING)
@@ -195,6 +69,8 @@ class Win10LightContextMenu:
         self.parent_menu = parent_menu
         self.active_submenu = None
         self.active_submenu_item = None
+        self.master_click_binding = None
+        self.focus_check = None
 
         self.win = tk.Toplevel(master)
         self.win.withdraw()
@@ -209,7 +85,7 @@ class Win10LightContextMenu:
 
         if not is_submenu:
             self.win.bind("<Escape>", lambda e: self.dismiss_all())
-            self.master.bind("<Button-1>", self._on_master_click, add="+")
+            self.master_click_binding = self.master.bind("<Button-1>", self._on_master_click, add="+")
             self.win.bind("<FocusOut>", self._on_focus_out)
 
     def _build_items(self):
@@ -275,7 +151,7 @@ class Win10LightContextMenu:
             for w in widgets:
                 w.bind("<Enter>", lambda e, r=row, it=item, ws=widgets: self._on_enter(r, it, ws))
                 w.bind("<Leave>", lambda e, r=row, it=item, ws=widgets: self._on_leave(r, it, ws))
-                w.bind("<Button-1>", lambda e, it=item: self._on_click(it))
+                w.bind("<Button-1>", lambda e, it=item, r=row: self._on_click(it, r))
 
     def _on_enter(self, row, item, widgets):
         for w in widgets:
@@ -310,63 +186,49 @@ class Win10LightContextMenu:
 
         sub_w = sub.win.winfo_reqwidth()
         sub_h = sub.win.winfo_reqheight()
-        sw = self.win.winfo_screenwidth()
-        sh = self.win.winfo_screenheight()
+        area = nearest_work_area(work_areas(self.win), parent_rx, row_ry)
 
         # Place immediately adjacent to right edge
-        if parent_rx + parent_rw + sub_w <= sw - 8:
+        if parent_rx + parent_rw + sub_w <= area.right - 8:
             sub_x = parent_rx + parent_rw - 2
         else:
             sub_x = parent_rx - sub_w + 2
 
         sub_y = row_ry - 2
-        if sub_y + sub_h > sh - 35:
-            sub_y = max(4, sh - sub_h - 35)
+        sub.show(*area.clamp(sub_x, sub_y, sub_w, sub_h))
 
-        sub.show(max(4, sub_x), max(4, sub_y))
-
-    def _on_click(self, item):
-        cmd = item.get("command")
-        if cmd:
+    def _on_click(self, item, row):
+        if item.get("submenu") and not self.active_submenu:
+            self._open_submenu(row, item["submenu"])
+        elif command := item.get("command"):
             self.dismiss_all()
-            cmd()
+            command()
 
     def show(self, x, y):
         self.win.update_idletasks()
-        sw = self.win.winfo_screenwidth()
-        sh = self.win.winfo_screenheight()
         w = self.win.winfo_reqwidth()
         h = self.win.winfo_reqheight()
-
-        if not self.is_submenu:
-            if x + w > sw - 10:
-                x = sw - w - 10
-            if y + h > sh - 40:
-                y = sh - h - 40
-
-        self.win.geometry(f"+{max(4, x)}+{max(4, y)}")
+        area = nearest_work_area(work_areas(self.win), x, y)
         self.win.deiconify()
+        self.win.update_idletasks()
+        move_window(self.win, *area.clamp(x, y, w, h))
         self.win.lift()
-        self.win.focus_set()
+        if not self.is_submenu:
+            self.win.focus_set()
 
-    def _on_master_click(self, e):
-        if self.win.winfo_ismapped():
-            x, y = self.win.winfo_pointerxy()
-            wx, wy = self.win.winfo_x(), self.win.winfo_y()
-            ww, wh = self.win.winfo_width(), self.win.winfo_height()
-            if not (wx <= x <= wx + ww and wy <= y <= wy + wh):
-                self.dismiss_all()
+    def _on_master_click(self, event):
+        if event.widget.winfo_toplevel() == self.master:
+            self.dismiss_all()
 
-    def _on_focus_out(self, e):
-        if not self.active_submenu:
-            self.win.after(120, self._check_focus)
+    def _on_focus_out(self, event):
+        if self.focus_check is None:
+            self.focus_check = self.win.after(120, self._check_focus)
 
     def _check_focus(self):
-        try:
-            if not self.win.focus_get() and not self.active_submenu:
-                self.dismiss_all()
-        except Exception:
-            pass
+        self.focus_check = None
+        focused = self.win.focus_displayof()
+        if focused is None or focused.winfo_toplevel() != self.win:
+            self.dismiss_all()
 
     def dismiss_all(self):
         if self.active_submenu:
@@ -381,10 +243,14 @@ class Win10LightContextMenu:
         if self.active_submenu:
             self.active_submenu.destroy()
             self.active_submenu = None
-        try:
+        if self.master_click_binding is not None:
+            self.master.unbind("<Button-1>", self.master_click_binding)
+            self.master_click_binding = None
+        if self.focus_check is not None:
+            self.win.after_cancel(self.focus_check)
+            self.focus_check = None
+        if self.win.winfo_exists():
             self.win.destroy()
-        except Exception:
-            pass
 
 # ══════════════════════════════════════════════════════════════════════
 #  PROCEDURAL CUTE CAT RENDERER (Pure Vector Anatomy & Animations)
@@ -1221,12 +1087,13 @@ class SpidermanRenderer:
 
 class UniversalCompanionRenderer:
     """
-    Renders all five companions with their respective art styles & physics:
+    Renders the companions with their respective art styles & physics:
     - Beru: Ant Carapace, Translucent Fluttering Wings, Cyan Soulfire, Shadow Smoke
     - Igris: Crimson Plate Armor, Flowing Red Plume, Crimson Soulfire, Greatsword
     - Cat: Pointy Ears, Whiskers, Emerald Eyes, Purring Hearts
     - Spiderman: Red & Blue suit, Web Swinging, Screen Wall Crawl, Thwip!
     - Puppy: 4x Supersampled cute golden pup from desktop_puppy.pyw
+    - Pip: Spring-animated hover robot
     """
     def __init__(self, char_name="Beru", w=110, h=105, tcolor="#FF00FF"):
         self.char_name = char_name
@@ -1263,7 +1130,13 @@ class UniversalCompanionRenderer:
         self.cat_renderer.set_size(w, h)
         self.spidey_renderer.set_size(w, h)
 
-    def render(self, frame=0, emotion="idle", flight_tilt=0.0, is_active=False, is_moving=False, is_wall_crawling=False, walk_cycle=0.0, is_grounded=True, landing_squash=0.0):
+    def render(self, frame=0, emotion="idle", flight_tilt=0.0, is_active=False, is_moving=False, is_wall_crawling=False, walk_cycle=0.0, is_grounded=True, landing_squash=0.0, animate=True, robot_age=0, robot_finish=DEFAULT_FINISH):
+        if self.char_name == "Pip":
+            image = render_pip((self.w, self.h), frame=frame, age=robot_age, pose=emotion,
+                               tilt=flight_tilt, moving=is_moving, active=is_active,
+                               animate=animate, finish=robot_finish)
+            return self._composite_chroma(image)
+
         # 1. Puppy
         if self.char_name == "Puppy" and self.puppy_renderer:
             self.puppy_renderer.direction = self.direction
@@ -1313,7 +1186,7 @@ class UniversalCompanionRenderer:
             hover_y = math.sin(frame * 0.38) * 2.0 if emotion in ("idle", "fly") else 0.0
 
         # Background Shadow Smoke Wisps
-        spawn_rate = 2 if is_active else 1
+        spawn_rate = (2 if is_active else 1) if animate else 0
         for _ in range(spawn_rate):
             if len(self.bg_particles) < 24:
                 self.bg_particles.append({
@@ -1326,7 +1199,7 @@ class UniversalCompanionRenderer:
                     'decay': random.uniform(0.04, 0.07)
                 })
 
-        for p in self.bg_particles[:]:
+        for p in self.bg_particles[:] if animate else ():
             p['x'] += p['vx']
             p['y'] += p['vy']
             p['size'] += 0.35
@@ -1356,7 +1229,7 @@ class UniversalCompanionRenderer:
             canvas.alpha_composite(sprite_scaled, (sx, sy))
 
         # Foreground Soulfire Embers
-        if len(self.fg_embers) < 18:
+        if animate and len(self.fg_embers) < 18:
             self.fg_embers.append({
                 'x': cx + random.uniform(-20, 20),
                 'y': cy + 18 + random.uniform(-5, 5),
@@ -1367,7 +1240,7 @@ class UniversalCompanionRenderer:
                 'decay': random.uniform(0.04, 0.08)
             })
 
-        for em in self.fg_embers[:]:
+        for em in self.fg_embers[:] if animate else ():
             em['x'] += em['vx']
             em['y'] += em['vy']
             em['life'] -= em['decay']
@@ -1402,73 +1275,8 @@ class UniversalCompanionRenderer:
         return ImageTk.PhotoImage(final)
 
 # ══════════════════════════════════════════════════════════════════════
-#  JIGGLER AUTOMATION ENGINE
-# ══════════════════════════════════════════════════════════════════════
-
-class JigglerEngine:
-    """Background stealth automation thread."""
-    def __init__(self, callback_active=None):
-        self.active = False
-        self.running = True
-        self.thread = None
-        self.stop_event = threading.Event()
-        self.callback_active = callback_active
-
-    def start(self):
-        self.thread = threading.Thread(target=self._run, daemon=True)
-        self.thread.start()
-
-    def toggle(self):
-        self.active = not self.active
-        if self.active:
-            prevent_sleep()
-        else:
-            allow_sleep()
-        if self.callback_active:
-            self.callback_active(self.active)
-        return self.active
-
-    def _run(self):
-        while self.running:
-            if self.active:
-                try:
-                    mode = random.choice(["bezier", "key", "micro"])
-                    if mode == "bezier":
-                        dx = random.randint(-18, 18)
-                        dy = random.randint(-18, 18)
-                        human_bezier_motion(dx, dy, steps=random.randint(14, 22))
-                    elif mode == "key":
-                        send_hardware_key(0x8E)
-                    elif mode == "micro":
-                        send_relative_mouse(1, 1)
-                        time.sleep(0.02)
-                        send_relative_mouse(-1, -1)
-                except Exception:
-                    pass
-                sleep_time = random.uniform(15.0, 32.0)
-            else:
-                sleep_time = 1.0
-
-            slept = 0.0
-            while slept < sleep_time and self.running:
-                time.sleep(0.2)
-                slept += 0.2
-
-    def stop(self):
-        self.running = False
-        self.active = False
-        allow_sleep()
-
-# ══════════════════════════════════════════════════════════════════════
 #  MAIN DESKTOP COMPANION APPLICATION
 # ══════════════════════════════════════════════════════════════════════
-
-HOTKEY_TOGGLE  = 101
-HOTKEY_HIDE    = 102
-HOTKEY_GRAVITY = 103
-HOTKEY_SIT     = 104
-MOD_CONTROL    = 0x0002
-MOD_SHIFT      = 0x0004
 
 class DesktopCompanionApp:
     SIZES = {
@@ -1476,6 +1284,15 @@ class DesktopCompanionApp:
         "Small":  (96, 90),
         "Medium": (118, 110),
         "Large":  (142, 132),
+    }
+
+    CHARACTER_MENU = {
+        "Beru": ("🐜", "Shadow Marshal Beru"),
+        "Igris": ("🗡️", "Blood-Red Commander Igris"),
+        "Cat": ("🐱", "Cute Calico Cat"),
+        "Spiderman": ("🕷️", "The Amazing Spider-Man"),
+        "Puppy": ("🐶", "Cute Golden Puppy"),
+        "Pip": ("🤖", "Pip the Hover Robot"),
     }
 
     QUOTES = {
@@ -1515,7 +1332,12 @@ class DesktopCompanionApp:
             "You're the best human! 💖",
             "Good boy loves you! 🦴",
             "You're doing awesome! 🌟"
-        ]
+        ],
+        "Pip": [
+            "Beep! Ready when you are.",
+            "Hovering nearby if you need me.",
+            "Tiny robot. Big morale boost.",
+        ],
     }
 
     REMINDERS = {
@@ -1524,56 +1346,82 @@ class DesktopCompanionApp:
             "Igris": "Replenish your mana, Sovereign! A Knight must stay hydrated! 💧🛡️",
             "Cat": "Meow! Time for fresh water, human! Stay hydrated! 💧🐾",
             "Spiderman": "Hydrate that super-hero vessel, web-head! Drink water! 💧🕷️",
-            "Puppy": "*brings a water bowl* Woof! Drink some water, human! 💧🐾"
+            "Puppy": "*brings a water bowl* Woof! Drink some water, human! 💧🐾",
+            "Pip": "Hydration check. Time for a glass of water.",
         },
         "posture": {
             "Beru": "Straighten your back, My King! A Monarch bows to no one! 🧘👑",
             "Igris": "Upright posture, Sovereign! Maintain the battle stance! ⚔️🛡️",
             "Cat": "Arch your back and stretch like a kitty, meow! 🧘🐱",
             "Spiderman": "Straighten that spine! Even Spidey needs good posture! 🧘🕸️",
-            "Puppy": "*does a cute play-bow* Woof! Time to stretch our paws! 🧘🐕"
+            "Puppy": "*does a cute play-bow* Woof! Time to stretch our paws! 🧘🐕",
+            "Pip": "Maintenance break. Roll your shoulders and stretch.",
         },
         "eye": {
             "Beru": "Rest your supreme eyes, Sovereign! Look into the distance! 👀⚡",
             "Igris": "Shield your vision, My King! Rest your eyes for 20 seconds! 🛡️👀",
             "Cat": "Slow blink at the distance! Rest your eyes, meow! 👀✨",
             "Spiderman": "Rest those peepers for 20 seconds! Spider-Sense tingling! 👀✨",
-            "Puppy": "*blinks gently* Look far away and rest your eyes! 👀✨"
+            "Puppy": "*blinks gently* Look far away and rest your eyes! 👀✨",
+            "Pip": "Look away from the screen and give your eyes a rest.",
         },
         "walk": {
             "Beru": "Take a short walk, My King! Survey your domain! 🚶👑",
             "Igris": "Patrol the perimeter, Sovereign! Stretch your legs! 🚶🛡️",
             "Cat": "Let's take a graceful prowl around the room, meow! 🐾🐱",
             "Spiderman": "Stretch those legs! Even Spidey takes a roof stroll! 🚶🕷️",
-            "Puppy": "*spins in happy circles* Let's take a quick walk! 🐾🐕"
+            "Puppy": "*spins in happy circles* Let's take a quick walk! 🐾🐕",
+            "Pip": "Time for a short walk. I’ll hold this spot.",
         },
         "coffee": {
             "Beru": "Allow yourself a moment of rest, My King! ☕👑",
             "Igris": "A tactical breather for the Sovereign! ☕🛡️",
             "Cat": "Curled up break time! Purrrrr... ☕🧶",
             "Spiderman": "Take five, champ! Grab a snack or coffee! ☕🍕",
-            "Puppy": "*nuzzles your hand gently* Time for a quick break! ☕🐾"
+            "Puppy": "*nuzzles your hand gently* Time for a quick break! ☕🐾",
+            "Pip": "Recharge break. Step away for a minute.",
         }
     }
 
-    def __init__(self, default_char=None):
-        self.state_file = os.path.join(os.path.dirname(__file__), "deskpet_state.json")
+    def __init__(self, default_char=None, state_file=None):
+        state_dir = Path(__file__).resolve().parent
+        if getattr(sys, "frozen", False):
+            state_dir = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Desktop Companion"
+        self.state_file = Path(state_file) if state_file is not None else state_dir / "deskpet_state.json"
         self.saved_state = self._load_state()
 
-        self.current_char = default_char or self.saved_state.get("character", "Beru")
-        self.size_name = self.saved_state.get("size_name", "Small")
-        self.pet_w, self.pet_h = self.SIZES.get(self.size_name, self.SIZES["Small"])
+        saved_char = self.saved_state.get("character")
+        character = default_char or saved_char
+        self.current_char = character if isinstance(character, str) and character in self.CHARACTER_MENU else "Beru"
+        finish = self.saved_state.get("robot_finish")
+        self.robot_finish = finish if isinstance(finish, str) and finish in ROBOT_FINISHES else DEFAULT_FINISH
+        self.robot_pose_started = 0
+        saved_size = self.saved_state.get("size_name")
+        self.size_name = saved_size if isinstance(saved_size, str) and saved_size in self.SIZES else "Small"
+        self.pet_w, self.pet_h = self.SIZES[self.size_name]
         self.show_bubbles = self.saved_state.get("show_bubbles", True)
         self.reminders_enabled = self.saved_state.get("reminders_enabled", True)
-        self.reminder_interval_mins = self.saved_state.get("reminder_interval_mins", 30)
+        intervals, actions = read_care_preferences(self.saved_state)
+        self.care = CareSchedule(intervals, self.reminders_enabled, actions=actions)
+        self.active_reminder = None
+        self.pending_reminders = deque()
+        self.reminder_dialog = None
+        self.care_resume_at = 0.0
 
-        # Floor Gravity & Sit Silently Modes
         self.gravity_enabled = self.saved_state.get("gravity_enabled", True)
         self.sit_silently = self.saved_state.get("sit_silently", False)
+        self.reduced_motion = self.saved_state.get("reduced_motion", False)
+        self.settings = None
+        self.focus_deadline = None
+        saved_focus = self.saved_state.get("focus_minutes")
+        self.focus_minutes = saved_focus if type(saved_focus) is int and 1 <= saved_focus <= 180 else 25
+        self.focus_status = "Ready to focus."
 
         # Tkinter Setup
         self.root = tk.Tk()
+        self.root.withdraw()
         self.root.title("Desktop Companion")
+        self.root.protocol("WM_DELETE_WINDOW", self.quit_app)
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
         self.tcolor = "#FF00FF"
@@ -1584,14 +1432,13 @@ class DesktopCompanionApp:
         self.win_w = max(280, self.pet_w + 140)
         self.win_h = self.pet_h + self.bubble_space
 
-        sw = self.root.winfo_screenwidth()
-        sh = self.root.winfo_screenheight()
-        default_ground_y = max(40, sh - self.win_h - 45)
-        self.x = self.saved_state.get("x", sw - self.win_w - 70)
-        self.y = self.saved_state.get("y", default_ground_y if self.gravity_enabled else (sh - self.win_h - 110))
+        self.areas = work_areas(self.root)
+        self.area = self._restore_work_area()
+        self.refresh_displays_at = 0.0
+        self.x, self.y = self._restore_position()
         self.pos_x = float(self.x)
         self.pos_y = float(self.y)
-        self.root.geometry(f"{self.win_w}x{self.win_h}+{self.x}+{self.y}")
+        self.root.geometry(f"{self.win_w}x{self.win_h}")
 
         self.canvas = tk.Canvas(self.root, width=self.win_w, height=self.win_h,
                                 bg=self.tcolor, highlightthickness=0)
@@ -1614,8 +1461,8 @@ class DesktopCompanionApp:
         self.visible = True
         self.is_wall_crawling = False
         self.dust_particles = []
-
-        self.reminder_counter = 0
+        self.still_frame_key = None
+        self.still_frame = None
 
         # Mouse Dragging
         self.drag_start_x = 0
@@ -1627,10 +1474,9 @@ class DesktopCompanionApp:
         self.canvas.bind("<Double-Button-1>", self._on_double_click)
         self.canvas.bind("<Button-3>", self._on_right_click)
 
-        # Renderer & Jiggler
+        # Renderer and Awake mode
         self.renderer = UniversalCompanionRenderer(self.current_char, self.pet_w, self.pet_h, self.tcolor)
-        self.jiggler = JigglerEngine(callback_active=self._on_jiggler_toggle)
-        self.jiggler.start()
+        self.jiggler = AwakeMode()
 
         self.context_menu = None
 
@@ -1653,48 +1499,118 @@ class DesktopCompanionApp:
 
         self._setup_hotkeys()
         self._setup_tray()
+        self.root.deiconify()
+        self.root.update_idletasks()
+        move_window(self.root, self.x, self.y)
         
-        intro_msg = f"{self.current_char} is ready, My King! 👑" if self.current_char in ("Beru", "Igris") else \
-                    ("Meow! I'm here! 🐾" if self.current_char == "Cat" else \
-                    ("Your friendly neighborhood Spider-Man is here! 🕷️" if self.current_char == "Spiderman" else "Woof! I'm here! 🐾"))
-        self.say(intro_msg, 45)
-
+        self.greet()
         self.root.after(40, self._tick)
+        self.root.after(100, self._check_controls)
 
     def _load_state(self):
         try:
-            if os.path.exists(self.state_file):
-                with open(self.state_file, "r") as f:
-                    return json.load(f)
-        except Exception:
+            state = json.loads(self.state_file.read_text(encoding="utf-8"))
+            return state if isinstance(state, dict) else {}
+        except (OSError, ValueError):
             pass
         return {}
 
     def _save_state(self):
         self.saved_state.update({
             "character": self.current_char,
+            "robot_finish": self.robot_finish,
             "size_name": self.size_name,
             "show_bubbles": self.show_bubbles,
             "reminders_enabled": self.reminders_enabled,
-            "reminder_interval_mins": self.reminder_interval_mins,
+            "reminder_intervals": self.care.intervals,
+            "reminder_actions": sorted(self.care.actions),
             "gravity_enabled": self.gravity_enabled,
             "sit_silently": self.sit_silently,
+            "reduced_motion": self.reduced_motion,
+            "shortcuts": self.shortcuts,
+            "focus_minutes": self.focus_minutes,
+            "monitor": self.area.name,
+            "monitor_offset": [self.x - self.area.left, self.y - self.area.top],
             "x": self.x,
             "y": self.y
         })
+        temporary = self.state_file.with_suffix(".tmp")
         try:
-            with open(self.state_file, "w") as f:
-                json.dump(self.saved_state, f, indent=2)
-        except Exception:
-            pass
+            self.state_file.parent.mkdir(parents=True, exist_ok=True)
+            temporary.write_text(json.dumps(self.saved_state, indent=2) + "\n", encoding="utf-8")
+            temporary.replace(self.state_file)
+            return True
+        except OSError:
+            return False
 
-    def switch_character(self, char_name):
-        if char_name == self.current_char:
+    def _restore_work_area(self):
+        primary = next((area for area in self.areas if area.primary), self.areas[0])
+        name = self.saved_state.get("monitor")
+        if name:
+            return next((area for area in self.areas if area.name == name), primary)
+        x, y = (self.saved_state.get(axis) for axis in ("x", "y"))
+        if type(x) is int and type(y) is int:
+            return nearest_work_area(self.areas, x + self.win_w // 2, y + self.win_h // 2)
+        return primary
+
+    def _restore_position(self):
+        offset = self.saved_state.get("monitor_offset")
+        if isinstance(offset, list) and len(offset) == 2 and all(type(value) is int for value in offset):
+            x, y = self.area.left + offset[0], self.area.top + offset[1]
+        else:
+            x = self.saved_state.get("x")
+            y = self.saved_state.get("y")
+        if type(x) is not int or type(y) is not int:
+            x = self.area.right - self.win_w - 50
+            y = self.area.bottom - self.win_h - (0 if self.gravity_enabled else 65)
+        return self.area.clamp(x, y, self.win_w, self.win_h)
+
+    def _place_companion(self, x, y):
+        self.x, self.y = int(x), int(y)
+        self.pos_x, self.pos_y = float(self.x), float(self.y)
+        self.target_x, self.target_y = self.pos_x, self.pos_y
+        self.vx = self.vy = 0.0
+        move_window(self.root, self.x, self.y)
+
+    def _refresh_work_areas(self):
+        new_areas = work_areas(self.root)
+        if new_areas == self.areas or self.is_dragging:
+            return
+        self.areas = new_areas
+        previous = self.area
+        matching = next((area for area in self.areas if area.name == previous.name), None)
+        if matching == previous:
+            return
+        self.area = matching or next((area for area in self.areas if area.primary), self.areas[0])
+        x = self.area.left + self.x - previous.left
+        y = self.area.top + self.y - previous.top
+        self._place_companion(*self.area.clamp(x, y, self.win_w, self.win_h))
+        self._save_state()
+        if self.settings:
+            self.position_dialog(self.settings.window)
+        if self.reminder_dialog:
+            self.position_dialog(self.reminder_dialog)
+
+    def position_dialog(self, dialog):
+        dialog.update_idletasks()
+        width, height = dialog.winfo_reqwidth(), dialog.winfo_reqheight()
+        x = self.x + (self.win_w - width) // 2
+        y = self.y - height - 24
+        if y < self.area.top:
+            y = self.y + self.win_h + 12
+        move_window(dialog, *self.area.clamp(x, y, width + 18, height + 45))
+
+    def switch_character(self, char_name, *, save=True):
+        if char_name not in self.CHARACTER_MENU or char_name == self.current_char:
             return
         self.current_char = char_name
         self.renderer.set_character(char_name)
-        self._save_state()
-        self._update_tray()
+        self.emotion = "idle"
+        self.state_timer = 0
+        self.is_wall_crawling = False
+        if save:
+            self._save_state()
+            self._update_tray()
 
         if char_name == "Beru":
             self.say("I am at your command, My King! 🐜👑", 45)
@@ -1706,8 +1622,20 @@ class DesktopCompanionApp:
             self.say("Thwip! Spider-Man swinging into action! 🕷️🕸️", 45)
         elif char_name == "Puppy":
             self.say("Woof! Happy to see you! 🐶🐾", 45)
+        elif char_name == "Pip":
+            self.play_robot_action("Hop")
+            self.say("Pip checking in!", 45)
 
-    def set_size_mode(self, size_name):
+    def play_robot_action(self, action):
+        self.emotion = action
+        self.state_timer = ROBOT_ACTIONS[action]
+        self.robot_pose_started = self.frame
+
+    def set_robot_finish(self, finish):
+        self.robot_finish = finish
+        self._save_state()
+
+    def set_size_mode(self, size_name, *, save=True):
         if size_name not in self.SIZES:
             return
         self.size_name = size_name
@@ -1716,15 +1644,50 @@ class DesktopCompanionApp:
         self.win_h = self.pet_h + self.bubble_space
         self.renderer.set_size(self.pet_w, self.pet_h)
         self.canvas.config(width=self.win_w, height=self.win_h)
-        self.root.geometry(f"{self.win_w}x{self.win_h}+{self.x}+{self.y}")
-        self._save_state()
-        self.say(f"Size: {size_name} 📏", 30)
+        self.root.geometry(f"{self.win_w}x{self.win_h}")
+        self.root.update_idletasks()
+        self._place_companion(*self.area.clamp(self.x, self.y, self.win_w, self.win_h))
+        if save:
+            self._save_state()
+            self.say(f"Size: {size_name} 📏", 30)
 
     def set_reminder_interval(self, mins):
-        self.reminder_interval_mins = mins
-        self.reminder_counter = 0
-        self._save_state()
+        if not self.care.actions:
+            self.say("Select reminders in Settings first.", 35)
+            return
+        intervals = self.care.intervals | dict.fromkeys(self.care.actions, mins)
+        self.set_care_schedule(intervals, self.reminders_enabled)
         self.say(f"Reminders: Every {mins}m ⏱️", 35)
+
+    def set_care_schedule(self, intervals, enabled, *, actions=None):
+        previous = self.care.intervals
+        selected = self.care.actions if actions is None else actions
+        self.care.configure(intervals, enabled, actions=selected)
+        self.reminders_enabled = enabled
+        if self.active_reminder:
+            key, manual = self.active_reminder
+            if not manual and (key not in self.care.due or intervals[key] != previous.get(key)):
+                self._close_reminder()
+        self._update_tray()
+        return self._save_state()
+
+    def apply_companion_settings(self, character, size, movement, bubbles, reduced):
+        self.show_bubbles = bubbles
+        self.reduced_motion = reduced
+        self.sit_silently = movement == "Stay in place"
+        if not self.sit_silently:
+            self.gravity_enabled = movement == "Bottom roam"
+        if not bubbles:
+            self.bubble_text = None
+            self.bubble_timer = 0
+        self.switch_character(character, save=False)
+        if size != self.size_name:
+            self.set_size_mode(size, save=False)
+
+    def open_settings(self, tab=None):
+        if self.settings is None:
+            self.settings = SettingsWindow(self)
+        self.settings.show(tab)
 
     def toggle_gravity(self):
         self.gravity_enabled = not self.gravity_enabled
@@ -1749,20 +1712,31 @@ class DesktopCompanionApp:
         self._update_tray()
 
     def toggle_jiggler(self):
-        state = self.jiggler.toggle()
+        state = self.jiggler.set_active(not self.jiggler.active)
+        self._on_jiggler_toggle(state)
         msg = ("Domain Active! ⚡" if self.current_char in ("Beru", "Igris") else \
                ("Spidey Vigilance Active! 🕷️" if self.current_char == "Spiderman" else "Awake Mode ON! ⚡")) if state else "Resting ~ 💤"
         self.say(msg, 35)
 
     def _on_jiggler_toggle(self, active):
         self._update_tray()
+        if self.settings:
+            self.settings.awake.set(active)
 
     def toggle_visibility(self):
-        self.visible = not self.visible
         if self.visible:
-            self.root.deiconify()
-        else:
+            self.visible = False
             self.root.withdraw()
+            self._update_tray()
+        else:
+            self.show_companion()
+
+    def show_companion(self):
+        self.visible = True
+        self.root.deiconify()
+        self.root.update_idletasks()
+        move_window(self.root, self.x, self.y)
+        self.root.lift()
         self._update_tray()
 
     def say(self, text, duration=45):
@@ -1772,8 +1746,19 @@ class DesktopCompanionApp:
         self.bubble_timer = duration
 
     def trigger_reminder(self, key):
-        rem_dict = self.REMINDERS.get(key, {})
-        msg = rem_dict.get(self.current_char, "Take care of yourself! ✨")
+        if self.active_reminder:
+            if key == self.active_reminder[0]:
+                self.active_reminder = (key, True)
+                self.reminder_dialog.lift()
+            elif key not in self.pending_reminders:
+                self.pending_reminders.append(key)
+            return
+        if key in self.pending_reminders:
+            self.pending_reminders.remove(key)
+        self._show_reminder(key, manual=True)
+
+    def _show_reminder(self, key, *, manual=False):
+        msg = self.REMINDERS[key][self.current_char]
         if self.current_char == "Beru":
             self.emotion = "fly"
         elif self.current_char == "Igris":
@@ -1785,15 +1770,113 @@ class DesktopCompanionApp:
         else:
             self.emotion = "happy"
         self.state_timer = 55
+        self.robot_pose_started = self.frame
         self.say(msg, duration=60)
 
+        self.active_reminder = (key, manual)
+        dialog = self.reminder_dialog = tk.Toplevel(self.root)
+        dialog.withdraw()
+        dialog.title(CARE_LABELS[key])
+        dialog.resizable(False, False)
+        dialog.attributes("-topmost", True)
+        dialog.protocol("WM_DELETE_WINDOW", lambda: self._resolve_reminder("skip"))
+        dialog.bind("<Escape>", lambda event: self._resolve_reminder("skip"))
+        card = ttk.Frame(dialog, padding=16)
+        card.pack(fill="both", expand=True)
+        ttk.Label(card, text=msg, wraplength=320).pack(anchor="w", pady=(0, 12))
+        buttons = ttk.Frame(card)
+        buttons.pack(anchor="e")
+        for action, label in (("done", "Done"), ("snooze", f"Snooze {SNOOZE_MINUTES} min"), ("skip", "Skip")):
+            ttk.Button(buttons, text=label, command=lambda value=action: self._resolve_reminder(value)).pack(
+                side="left", padx=(5, 0))
+        dialog.deiconify()
+        self.position_dialog(dialog)
+
+    def _close_reminder(self):
+        self.reminder_dialog.destroy()
+        self.reminder_dialog = None
+        self.active_reminder = None
+
+    def _resolve_reminder(self, action):
+        key, manual = self.active_reminder
+        self.care.resolve(key, action, manual=manual)
+        self._close_reminder()
+
     def toggle_reminders(self):
-        self.reminders_enabled = not self.reminders_enabled
-        self._save_state()
+        self.set_care_schedule(self.care.intervals, not self.reminders_enabled)
         status_msg = "Reminders ON! ⏰" if self.reminders_enabled else "Reminders Muted 🔕"
         self.say(status_msg, 35)
 
-    def _praise(self):
+    def greet(self):
+        messages = {
+            "Beru": "Ready to serve, My King! 👑",
+            "Igris": "Ready to stand guard, Sovereign! 🛡️",
+            "Cat": "Meow! Glad you're here. 🐾",
+            "Spiderman": "Your friendly neighborhood Spider-Man is here! 🕷️",
+            "Puppy": "Woof! Glad you're back! 🐾",
+            "Pip": "Hello! Pip reporting for hover duty.",
+        }
+        self._praise(messages[self.current_char])
+
+    def start_focus(self, minutes):
+        self.focus_minutes = minutes
+        self.focus_deadline = time.monotonic() + minutes * 60
+        self.focus_status = "Focus in progress."
+        if self.active_reminder and not self.active_reminder[1]:
+            self._close_reminder()
+        self.state_timer = 0
+        self.emotion = "idle"
+        self.dust_particles.clear()
+        self.say("I'll stay here while you focus.", 70)
+        self._save_state()
+        self._update_tray()
+
+    def focus_remaining(self):
+        if self.focus_deadline is not None:
+            return max(0, math.ceil(self.focus_deadline - time.monotonic()))
+        return None
+
+    def end_focus(self, completed=False):
+        self.focus_deadline = None
+        self.focus_status = "Focus complete!" if completed else "Focus ended."
+        if completed:
+            messages = {
+                "Beru": "Victory is yours, My King! 👑",
+                "Igris": "A fine effort, Sovereign! ⚔️",
+                "Cat": "Purr-fect focus, human! 🐾",
+                "Spiderman": "Focus mission complete, champ! 🕸️",
+                "Puppy": "You did it! Happy tail wags! 🐶",
+                "Pip": "Focus session complete. Nice work!",
+            }
+            self._praise(messages[self.current_char])
+            self.care_resume_at = time.monotonic() + 3
+        else:
+            self.say("Focus ended.", 45)
+        self._update_tray()
+
+    def _check_controls(self):
+        for action in self.hotkeys.drain():
+            self.hotkey_actions[action]()
+        now = time.monotonic()
+        if now >= self.refresh_displays_at:
+            self._refresh_work_areas()
+            self.refresh_displays_at = now + 1
+        if self.focus_deadline is not None and now >= self.focus_deadline:
+            self.end_focus(completed=True)
+        if self.settings:
+            self.settings.refresh_focus()
+        if not self.active_reminder:
+            if self.pending_reminders:
+                self._show_reminder(self.pending_reminders.popleft(), manual=True)
+            else:
+                hold_automatic = self.focus_deadline is not None or now < self.care_resume_at
+                reminder = self.care.next_due(manual_only=hold_automatic)
+                if reminder is not None:
+                    key, manual = reminder
+                    self._show_reminder(key, manual=manual)
+        self.root.after(100, self._check_controls)
+
+    def _praise(self, message=None):
         if self.current_char == "Beru":
             self.emotion = "crying"
             quotes = [
@@ -1826,6 +1909,10 @@ class DesktopCompanionApp:
                 "Thwip! Web high-five! 🕸️✋",
                 "Your friendly neighborhood superhero! 🕷️🌟"
             ]
+        elif self.current_char == "Pip":
+            self.emotion = "happy"
+            self.robot_pose_started = self.frame
+            quotes = self.QUOTES["Pip"]
         else:
             self.emotion = "happy"
             quotes = [
@@ -1835,7 +1922,7 @@ class DesktopCompanionApp:
                 "*happy puppy barks* 🐶🎵"
             ]
         self.state_timer = 50
-        self.say(random.choice(quotes), duration=50)
+        self.say(message or random.choice(quotes), duration=60)
 
     def _on_left_click(self, e):
         self.drag_start_x = e.x_root - self.x
@@ -1853,10 +1940,14 @@ class DesktopCompanionApp:
         self.target_y = float(self.y)
         self.vx = 0.0
         self.vy = 0.0
-        self.root.geometry(f"+{self.x}+{self.y}")
+        move_window(self.root, self.x, self.y)
 
     def _on_drag_release(self, e):
         if self.is_dragging:
+            self.areas = work_areas(self.root)
+            self.area = nearest_work_area(self.areas, e.x_root, e.y_root)
+            self._place_companion(*self.area.clamp(self.x, self.y, self.win_w, self.win_h))
+            self.is_dragging = False
             self._save_state()
             if self.sit_silently:
                 self.say("Sitting here! 🪑", 30)
@@ -1866,7 +1957,10 @@ class DesktopCompanionApp:
         self.target_y = float(e.y_root - self.win_h // 2)
         call_msg = "Coming, My King! ⚡" if self.current_char in ("Beru", "Igris") else \
                    ("Thwip! Swinging over! 🕸️" if self.current_char == "Spiderman" else \
-                   ("Prowling over, meow! 🐾" if self.current_char == "Cat" else "Coming! 🐾"))
+                   ("Prowling over, meow! 🐾" if self.current_char == "Cat" else
+                    "On my way!" if self.current_char == "Pip" else "Coming! 🐾"))
+        if self.current_char == "Pip":
+            self.play_robot_action("Hop")
         self.say(call_msg, 35)
 
     # ══════════════════════════════════════════════════════════════════
@@ -1895,9 +1989,11 @@ class DesktopCompanionApp:
             {
                 "icon": "⚡",
                 "label": awake_lbl,
-                "shortcut": "Ctrl+B",
+                "shortcut": self.shortcut_for("awake"),
                 "command": self.toggle_jiggler
             },
+            {"icon": "⚙️", "label": "Settings", "command": self.open_settings},
+            {"icon": "⏳", "label": "Focus Session", "command": lambda: self.open_settings("focus")},
             {
                 "icon": "👑" if self.current_char in ("Beru", "Igris") else ("🕷️" if self.current_char == "Spiderman" else "🐾"),
                 "label": "Praise Companion" if self.current_char in ("Beru", "Igris") else ("High-Five Spidey" if self.current_char == "Spiderman" else "Pet Companion"),
@@ -1907,14 +2003,14 @@ class DesktopCompanionApp:
             {
                 "icon": "🌍",
                 "label": "Floor Gravity (Bottom Roam)",
-                "shortcut": "Ctrl+G",
+                "shortcut": self.shortcut_for("gravity"),
                 "checked": self.gravity_enabled,
                 "command": self.toggle_gravity
             },
             {
                 "icon": "🪑",
                 "label": "Sit Silently (Stay in Place)",
-                "shortcut": "Ctrl+S",
+                "shortcut": self.shortcut_for("sit"),
                 "checked": self.sit_silently,
                 "command": self.toggle_sit_silently
             },
@@ -1923,6 +2019,7 @@ class DesktopCompanionApp:
                 "icon": "⏰",
                 "label": "Remind Me / Care",
                 "submenu": [
+                    {"icon": "⚙️", "label": "Reminder Settings", "command": lambda: self.open_settings("reminders")},
                     {
                         "icon": "⏱️",
                         "label": "Reminder Timing",
@@ -1930,25 +2027,25 @@ class DesktopCompanionApp:
                             {
                                 "icon": "⚡",
                                 "label": "Every 15 Minutes",
-                                "checked": (self.reminder_interval_mins == 15),
+                                "checked": self.uniform_interval() == 15,
                                 "command": lambda: self.set_reminder_interval(15)
                             },
                             {
                                 "icon": "⏱️",
-                                "label": "Every 30 Minutes (Default)",
-                                "checked": (self.reminder_interval_mins == 30),
+                                "label": "Every 30 Minutes",
+                                "checked": self.uniform_interval() == 30,
                                 "command": lambda: self.set_reminder_interval(30)
                             },
                             {
                                 "icon": "⏳",
                                 "label": "Every 45 Minutes",
-                                "checked": (self.reminder_interval_mins == 45),
+                                "checked": self.uniform_interval() == 45,
                                 "command": lambda: self.set_reminder_interval(45)
                             },
                             {
                                 "icon": "🕐",
                                 "label": "Every 60 Minutes",
-                                "checked": (self.reminder_interval_mins == 60),
+                                "checked": self.uniform_interval() == 60,
                                 "command": lambda: self.set_reminder_interval(60)
                             }
                         ]
@@ -1992,36 +2089,9 @@ class DesktopCompanionApp:
                 "icon": "👤",
                 "label": "Switch Companion",
                 "submenu": [
-                    {
-                        "icon": "🐜",
-                        "label": "Shadow Marshal Beru",
-                        "checked": (self.current_char == "Beru"),
-                        "command": lambda: self.switch_character("Beru")
-                    },
-                    {
-                        "icon": "🗡️",
-                        "label": "Blood-Red Commander Igris",
-                        "checked": (self.current_char == "Igris"),
-                        "command": lambda: self.switch_character("Igris")
-                    },
-                    {
-                        "icon": "🐱",
-                        "label": "Cute Calico Cat",
-                        "checked": (self.current_char == "Cat"),
-                        "command": lambda: self.switch_character("Cat")
-                    },
-                    {
-                        "icon": "🕷️",
-                        "label": "The Amazing Spider-Man",
-                        "checked": (self.current_char == "Spiderman"),
-                        "command": lambda: self.switch_character("Spiderman")
-                    },
-                    {
-                        "icon": "🐶",
-                        "label": "Cute Golden Puppy",
-                        "checked": (self.current_char == "Puppy"),
-                        "command": lambda: self.switch_character("Puppy")
-                    },
+                    {"icon": icon, "label": label, "checked": self.current_char == character,
+                     "command": lambda name=character: self.switch_character(name)}
+                    for character, (icon, label) in self.CHARACTER_MENU.items()
                 ]
             },
             {
@@ -2064,7 +2134,7 @@ class DesktopCompanionApp:
             {
                 "icon": "👁️",
                 "label": "Hide Companion",
-                "shortcut": "Ctrl+Shift+Q",
+                "shortcut": self.shortcut_for("visibility"),
                 "command": self.toggle_visibility
             },
             {
@@ -2074,6 +2144,18 @@ class DesktopCompanionApp:
             }
         ]
 
+        if self.current_char == "Pip":
+            menu_items[5:5] = [
+                {"icon": "🤖", "label": "Pip Actions", "submenu": [
+                    {"label": action, "command": lambda name=action: self.play_robot_action(name)}
+                    for action in ROBOT_ACTIONS
+                ]},
+                {"icon": "🎨", "label": "Pip Finish", "submenu": [
+                    {"label": finish, "checked": finish == self.robot_finish,
+                     "command": lambda name=finish: self.set_robot_finish(name)}
+                    for finish in ROBOT_FINISHES
+                ]},
+            ]
         self.context_menu = Win10LightContextMenu(self.root, menu_items)
         self.context_menu.show(e.x_root, e.y_root)
 
@@ -2097,10 +2179,10 @@ class DesktopCompanionApp:
             if self.state_timer == 0:
                 self.emotion = "idle"
 
-        sw = self.root.winfo_screenwidth()
-        sh = self.root.winfo_screenheight()
-        taskbar_h = 45
-        ground_y = max(40, sh - self.win_h - taskbar_h)
+        left, top = self.area.left, self.area.top
+        max_x = max(left, self.area.right - self.win_w)
+        ground_y = max(top, self.area.bottom - self.win_h)
+        still = self.reduced_motion or self.focus_deadline is not None
 
         # Update dust puff particles
         for p in self.dust_particles[:]:
@@ -2114,7 +2196,7 @@ class DesktopCompanionApp:
         # -------------------------------------------------------------
         # 1. Sit Silently Mode (Stationary in place, zero wandering)
         # -------------------------------------------------------------
-        if self.sit_silently:
+        if self.sit_silently or still or self.is_dragging or not self.visible:
             self.vx *= 0.3
             self.vy *= 0.3
             if abs(self.vx) < 0.05: self.vx = 0.0
@@ -2130,16 +2212,16 @@ class DesktopCompanionApp:
             # Spider-Man Edge Crawl Physics Check (if gravity is off and near edge)
             self.is_wall_crawling = False
             if self.current_char == "Spiderman" and not self.gravity_enabled:
-                if self.pos_x <= 35:
+                if self.pos_x <= left + 35:
                     self.is_wall_crawling = True
-                    self.target_x = 22
+                    self.target_x = min(max_x, left + 22)
                     if random.random() < 0.015 and self.state_timer == 0:
-                        self.target_y = random.randint(50, sh - self.win_h - 80)
-                elif self.pos_x >= sw - self.win_w - 35:
+                        self.target_y = random.randint(top, ground_y)
+                elif self.pos_x >= max_x - 35:
                     self.is_wall_crawling = True
-                    self.target_x = sw - self.win_w - 22
+                    self.target_x = max(left, max_x - 22)
                     if random.random() < 0.015 and self.state_timer == 0:
-                        self.target_y = random.randint(50, sh - self.win_h - 80)
+                        self.target_y = random.randint(top, ground_y)
 
             # Gravity pull down towards ground floor
             if self.gravity_enabled:
@@ -2171,15 +2253,17 @@ class DesktopCompanionApp:
                 if random.random() < 0.008 and self.state_timer == 0:
                     wander_range = 280
                     new_tx = self.pos_x + random.randint(-wander_range, wander_range)
-                    self.target_x = max(20.0, min(float(sw - self.win_w - 20), new_tx))
+                    self.target_x = max(left, min(max_x, new_tx))
                     self.target_y = float(ground_y)
 
             else:
                 # Gravity OFF (Free Roam)
                 self.is_grounded = False
                 if random.random() < 0.007 and self.state_timer == 0:
-                    self.target_x = max(20.0, min(float(sw - self.win_w - 20), self.pos_x + random.randint(-220, 220)))
-                    self.target_y = max(40.0, min(float(sh - self.win_h - 60), self.pos_y + random.randint(-140, 140)))
+                    self.target_x, self.target_y = self.area.clamp(
+                        self.pos_x + random.randint(-220, 220), self.pos_y + random.randint(-140, 140),
+                        self.win_w, self.win_h,
+                    )
 
             # Realistic Inertia & Velocity Easing
             # Horizontal motion
@@ -2210,23 +2294,24 @@ class DesktopCompanionApp:
             self.pos_y += self.vy
 
             # Clamp boundaries
-            self.pos_x = max(10.0, min(float(sw - self.win_w - 10), self.pos_x))
+            self.pos_x = max(left, min(max_x, self.pos_x))
             if self.gravity_enabled:
                 if self.pos_y >= ground_y:
                     self.pos_y = float(ground_y)
                     self.vy = 0.0
                     self.is_grounded = True
             else:
-                self.pos_y = max(30.0, min(float(sh - self.win_h - 40), self.pos_y))
+                self.pos_y = max(top, min(ground_y, self.pos_y))
 
-            self.x = int(self.pos_x)
-            self.y = int(self.pos_y)
-            self.root.geometry(f"+{self.x}+{self.y}")
+            position = (int(self.pos_x), int(self.pos_y))
+            if position != (self.x, self.y):
+                self.x, self.y = position
+                move_window(self.root, *position)
 
             # Direction & Flight Tilt
             if abs(self.vx) > 0.35:
                 self.renderer.direction = 1 if self.vx > 0 else -1
-            if self.current_char in ("Beru", "Spiderman"):
+            if self.current_char in ("Beru", "Spiderman", "Pip"):
                 self.flight_tilt = max(-18.0, min(18.0, self.vx * -2.4))
             else:
                 self.flight_tilt *= 0.8
@@ -2251,34 +2336,23 @@ class DesktopCompanionApp:
         # Elastic recovery from landing squash
         self.landing_squash *= 0.82
 
-        # -------------------------------------------------------------
-        # 3. Scheduled Reminders & Comments (Always Active!)
-        # -------------------------------------------------------------
-        if self.reminders_enabled and self.bubble_timer == 0:
-            self.reminder_counter += 1
-            target_ticks = self.reminder_interval_mins * 1714
-            if self.reminder_counter >= target_ticks:
-                self.reminder_counter = 0
-                chosen_key = random.choice(["water", "posture", "eye", "walk", "coffee"])
-                self.trigger_reminder(chosen_key)
-
-        elif random.random() < 0.003 and self.bubble_timer == 0 and self.show_bubbles:
-            char_quotes = self.QUOTES.get(self.current_char, self.QUOTES["Beru"])
-            self.say(random.choice(char_quotes), duration=50)
+        if not still and self.visible and not self.active_reminder and not self.bubble_timer and random.random() < 0.003:
+            self.say(random.choice(self.QUOTES[self.current_char]), duration=50)
 
         if self.bubble_timer > 0:
             self.bubble_timer -= 1
             if self.bubble_timer == 0:
                 self.bubble_text = None
 
-        self._draw_scene()
-        self.root.after(35, self._tick)
+        if self.visible:
+            self._draw_scene(still)
+        self.root.after(90 if still or not self.visible else 35, self._tick)
 
-    def _draw_scene(self):
+    def _draw_scene(self, still=False):
         self.canvas.delete("all")
 
         # Ground dust puff particles
-        for p in self.dust_particles:
+        for p in self.dust_particles if not still else ():
             r = p['size']
             alpha_ratio = p['life']
             dust_col = "#D4CDBC" if alpha_ratio > 0.5 else "#E2DDD2"
@@ -2318,18 +2392,29 @@ class DesktopCompanionApp:
                                         width=max_txt_w, justify="center")
 
         # Render Character Sprite with dynamic physical attributes
-        is_moving_now = (abs(self.vx) > 0.4 or abs(self.vy) > 0.4) and not self.sit_silently
-        photo = self.renderer.render(
-            frame=self.frame,
-            emotion=self.emotion,
-            flight_tilt=self.flight_tilt,
-            is_active=self.jiggler.active,
-            is_moving=is_moving_now,
-            is_wall_crawling=self.is_wall_crawling,
-            walk_cycle=self.walk_cycle,
-            is_grounded=self.is_grounded,
-            landing_squash=self.landing_squash
-        )
+        if still:
+            pose = "idle"
+            if self.current_char == "Pip":
+                pose = "focus" if self.focus_deadline is not None else self.emotion
+            key = (self.current_char, self.size_name, self.renderer.direction, pose, self.robot_finish)
+            if key != self.still_frame_key:
+                self.still_frame = self.renderer.render(emotion=pose, animate=False, robot_finish=self.robot_finish)
+                self.still_frame_key = key
+            photo = self.still_frame
+        else:
+            photo = self.renderer.render(
+                frame=self.frame,
+                emotion=self.emotion,
+                flight_tilt=self.flight_tilt,
+                is_active=self.jiggler.active,
+                is_moving=(abs(self.vx) > 0.4 or abs(self.vy) > 0.4) and not self.sit_silently,
+                is_wall_crawling=self.is_wall_crawling and not self.sit_silently,
+                walk_cycle=self.walk_cycle,
+                is_grounded=self.is_grounded,
+                landing_squash=self.landing_squash,
+                robot_age=self.frame - self.robot_pose_started,
+                robot_finish=self.robot_finish,
+            )
         self._current_photo = photo
         px = (self.win_w - self.pet_w) // 2
         py = self.bubble_space + (self.win_h - self.bubble_space - self.pet_h) // 2
@@ -2340,25 +2425,27 @@ class DesktopCompanionApp:
     # ══════════════════════════════════════════════════════════════════
 
     def _setup_hotkeys(self):
-        def hotkey_loop():
-            user32.RegisterHotKey(None, HOTKEY_TOGGLE, MOD_CONTROL, 0x42)  # Ctrl+B
-            user32.RegisterHotKey(None, HOTKEY_HIDE, MOD_CONTROL | MOD_SHIFT, 0x51)  # Ctrl+Shift+Q
-            user32.RegisterHotKey(None, HOTKEY_GRAVITY, MOD_CONTROL, 0x47)  # Ctrl+G
-            user32.RegisterHotKey(None, HOTKEY_SIT, MOD_CONTROL, 0x53)  # Ctrl+S
-            msg = ctypes.wintypes.MSG()
-            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
-                if msg.message == 0x0312:
-                    if msg.wParam == HOTKEY_TOGGLE:
-                        self.root.after(0, self.toggle_jiggler)
-                    elif msg.wParam == HOTKEY_HIDE:
-                        self.root.after(0, self.toggle_visibility)
-                    elif msg.wParam == HOTKEY_GRAVITY:
-                        self.root.after(0, self.toggle_gravity)
-                    elif msg.wParam == HOTKEY_SIT:
-                        self.root.after(0, self.toggle_sit_silently)
-                user32.TranslateMessage(ctypes.byref(msg))
-                user32.DispatchMessageW(ctypes.byref(msg))
-        threading.Thread(target=hotkey_loop, daemon=True).start()
+        self.hotkey_actions = {
+            "awake": self.toggle_jiggler, "visibility": self.toggle_visibility,
+            "gravity": self.toggle_gravity, "sit": self.toggle_sit_silently,
+        }
+        saved = self.saved_state.get("shortcuts", {})
+        shortcuts = HOTKEY_DEFAULTS.copy()
+        if isinstance(saved, dict):
+            shortcuts.update({key: saved[key] for key in shortcuts if isinstance(saved.get(key), str)})
+        self.hotkeys = GlobalHotkeys()
+        try:
+            self.shortcuts, self.unavailable_shortcuts = self.hotkeys.configure(shortcuts, allow_conflicts=True)
+        except ValueError:
+            self.shortcuts, self.unavailable_shortcuts = self.hotkeys.configure(HOTKEY_DEFAULTS, allow_conflicts=True)
+
+    def shortcut_for(self, action):
+        shortcut = self.shortcuts[action]
+        return shortcut if shortcut not in self.unavailable_shortcuts else ""
+
+    def uniform_interval(self):
+        intervals = {self.care.intervals[key] for key in self.care.actions}
+        return next(iter(intervals)) if len(intervals) == 1 else None
 
     def _setup_tray(self):
         def on_toggle(icon, item): self.root.after(0, self.toggle_jiggler)
@@ -2369,6 +2456,12 @@ class DesktopCompanionApp:
         def on_remind(key): self.root.after(0, lambda: self.trigger_reminder(key))
         def on_interval(mins): self.root.after(0, lambda: self.set_reminder_interval(mins))
         def on_quit(icon, item): self.root.after(0, self.quit_app)
+        def on_settings(icon, item): self.root.after(0, self.open_settings)
+        def on_focus(icon, item): self.root.after(0, lambda: self.open_settings("focus"))
+
+        def tray_shortcut(label, action):
+            shortcut = self.shortcut_for(action)
+            return f"{label} ({shortcut})" if shortcut else label
 
         def create_char_item(char_name, label):
             return pystray.MenuItem(
@@ -2378,21 +2471,19 @@ class DesktopCompanionApp:
             )
 
         char_menu = pystray.Menu(
-            create_char_item("Beru", "🐜 Shadow Marshal Beru"),
-            create_char_item("Igris", "🗡️ Blood-Red Commander Igris"),
-            create_char_item("Cat", "🐱 Cute Calico Cat"),
-            create_char_item("Spiderman", "🕷️ The Amazing Spider-Man"),
-            create_char_item("Puppy", "🐶 Cute Golden Puppy"),
+            *(create_char_item(character, f"{icon} {label}")
+              for character, (icon, label) in self.CHARACTER_MENU.items()),
         )
 
         timing_menu = pystray.Menu(
-            pystray.MenuItem("Every 15 Minutes", lambda: on_interval(15), checked=lambda item: self.reminder_interval_mins == 15),
-            pystray.MenuItem("Every 30 Minutes", lambda: on_interval(30), checked=lambda item: self.reminder_interval_mins == 30),
-            pystray.MenuItem("Every 45 Minutes", lambda: on_interval(45), checked=lambda item: self.reminder_interval_mins == 45),
-            pystray.MenuItem("Every 60 Minutes", lambda: on_interval(60), checked=lambda item: self.reminder_interval_mins == 60),
+            pystray.MenuItem("Every 15 Minutes", lambda: on_interval(15), checked=lambda item: self.uniform_interval() == 15),
+            pystray.MenuItem("Every 30 Minutes", lambda: on_interval(30), checked=lambda item: self.uniform_interval() == 30),
+            pystray.MenuItem("Every 45 Minutes", lambda: on_interval(45), checked=lambda item: self.uniform_interval() == 45),
+            pystray.MenuItem("Every 60 Minutes", lambda: on_interval(60), checked=lambda item: self.uniform_interval() == 60),
         )
 
         remind_menu = pystray.Menu(
+            pystray.MenuItem("⚙️ Reminder Settings", lambda: self.root.after(0, lambda: self.open_settings("reminders"))),
             pystray.MenuItem("💧 Drink Water", lambda: on_remind("water")),
             pystray.MenuItem("🧘 Posture & Stretch", lambda: on_remind("posture")),
             pystray.MenuItem("👀 20-20-20 Eye Break", lambda: on_remind("eye")),
@@ -2400,17 +2491,19 @@ class DesktopCompanionApp:
             pystray.MenuItem("☕ Coffee / Tea", lambda: on_remind("coffee")),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("⏱️ Interval", timing_menu),
-            pystray.MenuItem("Auto-Reminders Active", lambda: self.toggle_reminders(), checked=lambda item: self.reminders_enabled)
+            pystray.MenuItem("Auto-Reminders Active", lambda: self.root.after(0, self.toggle_reminders), checked=lambda item: self.reminders_enabled)
         )
 
         tray_menu = pystray.Menu(
-            pystray.MenuItem("Toggle Awake / Domain (Ctrl+B)", on_toggle, default=True),
+            pystray.MenuItem(lambda item: tray_shortcut("Toggle Awake / Domain", "awake"), on_toggle, default=True),
+            pystray.MenuItem("Settings", on_settings),
+            pystray.MenuItem(lambda item: "Focus Session (Running)" if self.focus_deadline is not None else "Focus Session", on_focus),
             pystray.MenuItem("🌍 Floor Gravity (Bottom Roam)", lambda item: on_gravity(), checked=lambda item: self.gravity_enabled),
             pystray.MenuItem("🪑 Sit Silently (Stay)", lambda item: on_sit(), checked=lambda item: self.sit_silently),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("👤 Character", char_menu),
             pystray.MenuItem("⏰ Reminders", remind_menu),
-            pystray.MenuItem(lambda item: "Show Companion" if not self.visible else "Hide Companion (Ctrl+Shift+Q)", on_hide),
+            pystray.MenuItem(lambda item: tray_shortcut("Hide Companion" if self.visible else "Show Companion", "visibility"), on_hide),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Exit", on_quit)
         )
@@ -2460,13 +2553,15 @@ class DesktopCompanionApp:
             if hasattr(self, "tray_icon") and self.tray_icon:
                 self.tray_icon.icon = self._create_tray_image()
                 self.tray_icon.title = f"Desktop Companion ({self.current_char}) - {'AWAKE' if self.jiggler.active else 'SLEEP'}"
+                self.tray_icon.update_menu()
         except Exception:
             pass
 
     def quit_app(self):
         if self.context_menu:
             self.context_menu.dismiss_all()
-        self.jiggler.stop()
+        self.jiggler.set_active(False)
+        self.hotkeys.close()
         self._save_state()
         try:
             if hasattr(self, "tray_icon") and self.tray_icon:
@@ -2474,7 +2569,6 @@ class DesktopCompanionApp:
         except Exception:
             pass
         self.root.destroy()
-        sys.exit(0)
 
 # ══════════════════════════════════════════════════════════════════════
 #  ENTRY POINT
@@ -2482,12 +2576,16 @@ class DesktopCompanionApp:
 
 def main():
     parser = argparse.ArgumentParser(description="Solo Leveling & Desktop Companion Suite")
-    parser.add_argument("--char", choices=["Beru", "Igris", "Cat", "Spiderman", "Puppy"], default=None,
+    parser.add_argument("--char", choices=tuple(DesktopCompanionApp.CHARACTER_MENU), default=None,
                         help="Initial character to launch with")
     args, _ = parser.parse_known_args()
 
-    app = DesktopCompanionApp(default_char=args.char)
-    app.root.mainloop()
+    with CompanionInstance() as instance:
+        if instance.primary:
+            enable_monitor_dpi_awareness()
+            app = DesktopCompanionApp(default_char=args.char)
+            instance.watch(app.root, app.show_companion)
+            app.root.mainloop()
 
 if __name__ == "__main__":
     main()

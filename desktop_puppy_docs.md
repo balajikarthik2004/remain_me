@@ -5,7 +5,7 @@
 **Desktop Puppy** is a delightful Windows desktop companion that combines:
 
 1. **Visual Charm**: A real cute, animated golden puppy pet that roams near your system tray, reacts to petting, sleeps adorably, trots happily, and shares cute speech bubbles.
-2. **Stealth Anti-Idle**: Keeps your PC active using low-level Win32 hardware simulation (`SendInput`), preventing idle timers and screen lockouts with 100% stealth.
+2. **Awake mode** keeps Windows and the display awake using the Windows power-management API.
 
 ---
 

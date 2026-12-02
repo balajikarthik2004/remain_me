@@ -4,7 +4,7 @@ import tkinter as tk
 def test_character_initialization():
     import desktop_companion as dc
     
-    characters = ["Beru", "Igris", "Cat", "Spiderman", "Puppy"]
+    characters = list(dc.DesktopCompanionApp.CHARACTER_MENU)
     print("Testing character initialization for:", characters)
     
     # We create a hidden root to satisfy PhotoImage
@@ -40,7 +40,7 @@ def test_character_initialization():
             assert walk_img is not None
             print("[Puppy] Cute Puppy procedural renderer verified successfully!")
             
-    print("ALL 5 CHARACTERS INITIALIZED AND TESTED SUCCESSFULLY!")
+    print(f"ALL {len(characters)} CHARACTERS INITIALIZED AND TESTED SUCCESSFULLY!")
     root.destroy()
 
 if __name__ == "__main__":
