@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from queue import Empty, Queue
 import re
 from threading import Thread
+from time import monotonic
 
 
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -24,6 +25,53 @@ kernel32.SetThreadExecutionState.restype = wintypes.DWORD
 ES_CONTINUOUS = 0x80000000
 ES_SYSTEM_REQUIRED = 0x00000001
 ES_DISPLAY_REQUIRED = 0x00000002
+AWAKE_IDLE_SECONDS = 40
+MOUSEEVENTF_MOVE = 0x0001
+MOUSEEVENTF_VIRTUALDESK = 0x4000
+MOUSEEVENTF_ABSOLUTE = 0x8000
+INPUT_MOUSE = 0
+SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN = 76, 77
+SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN = 78, 79
+HELD_INPUT_KEYS = (0x01, 0x02, 0x04, 0x05, 0x06, 0x10, 0x11, 0x12, 0x5B, 0x5C)
+
+
+class LastInputInfo(ctypes.Structure):
+    _fields_ = [("size", wintypes.UINT), ("tick", wintypes.DWORD)]
+
+
+class MouseInput(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouse_data", wintypes.DWORD),
+        ("flags", wintypes.DWORD), ("time", wintypes.DWORD), ("extra_info", ctypes.c_size_t),
+    ]
+
+
+class MouseInputEvent(ctypes.Structure):
+    # MOUSEINPUT is the largest member of the Win32 INPUT union.
+    _fields_ = [("type", wintypes.DWORD), ("mouse", MouseInput)]
+
+
+kernel32.GetTickCount.restype = wintypes.DWORD
+user32.GetLastInputInfo.argtypes = (ctypes.POINTER(LastInputInfo),)
+user32.GetLastInputInfo.restype = wintypes.BOOL
+user32.GetAsyncKeyState.argtypes = (ctypes.c_int,)
+user32.GetAsyncKeyState.restype = ctypes.c_short
+user32.GetCursorPos.argtypes = (ctypes.POINTER(wintypes.POINT),)
+user32.GetCursorPos.restype = wintypes.BOOL
+user32.GetClipCursor.argtypes = (ctypes.POINTER(wintypes.RECT),)
+user32.GetClipCursor.restype = wintypes.BOOL
+user32.GetSystemMetrics.argtypes = (ctypes.c_int,)
+user32.GetSystemMetrics.restype = ctypes.c_int
+user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(MouseInputEvent), ctypes.c_int)
+user32.SendInput.restype = wintypes.UINT
+
+
+def session_is_idle():
+    last = LastInputInfo(size=ctypes.sizeof(LastInputInfo))
+    if not user32.GetLastInputInfo(ctypes.byref(last)):
+        return False
+    elapsed = (kernel32.GetTickCount() - last.tick) & 0xFFFFFFFF
+    return AWAKE_IDLE_SECONDS * 1000 <= elapsed < 0x80000000
 
 
 class AwakeMode:
@@ -31,6 +79,8 @@ class AwakeMode:
 
     def __init__(self):
         self.active = False
+        self.next_nudge = 0.0
+        self.nudge_direction = 1
 
     def set_active(self, active):
         if active != self.active:
@@ -39,7 +89,32 @@ class AwakeMode:
                 flags |= ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
             if kernel32.SetThreadExecutionState(flags):
                 self.active = active
+                if active:
+                    self.next_nudge = monotonic() + AWAKE_IDLE_SECONDS
         return self.active
+
+    def nudge_if_idle(self, now):
+        if not self.active or now < self.next_nudge or not session_is_idle():
+            return False
+        if any(user32.GetAsyncKeyState(key) & 0x8000 for key in HELD_INPUT_KEYS):
+            return False
+        origin = wintypes.POINT()
+        if not user32.GetCursorPos(ctypes.byref(origin)):
+            return False
+        target = one_pixel_nudge(origin, self.nudge_direction)
+        if target is None:
+            return False
+        # Recheck immediately before injecting the movement.
+        current = wintypes.POINT()
+        if (not user32.GetCursorPos(ctypes.byref(current)) or (current.x, current.y) != (origin.x, origin.y)
+                or not session_is_idle()):
+            return False
+        self.next_nudge = now + AWAKE_IDLE_SECONDS
+        event = MouseInputEvent(INPUT_MOUSE, target)
+        sent = user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(event)) == 1
+        if sent:
+            self.nudge_direction = -self.nudge_direction
+        return sent
 
 APP_MUTEX = r"Local\DesktopCompanionSuite"
 
@@ -116,12 +191,43 @@ user32.EnumDisplayMonitors.argtypes = (
     wintypes.HDC, ctypes.POINTER(wintypes.RECT), MonitorEnum, wintypes.LPARAM,
 )
 user32.GetMonitorInfoW.argtypes = (wintypes.HMONITOR, ctypes.POINTER(MonitorInfo))
+user32.MonitorFromPoint.argtypes = (wintypes.POINT, wintypes.DWORD)
+user32.MonitorFromPoint.restype = wintypes.HMONITOR
 user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
 user32.GetAncestor.restype = wintypes.HWND
 user32.SetWindowPos.argtypes = (
     wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
     ctypes.c_int, ctypes.c_int, wintypes.UINT,
 )
+
+
+def one_pixel_nudge(origin, direction):
+    """Build an absolute move so Windows pointer speed cannot round away the pixel."""
+    monitor = MonitorInfo(size=ctypes.sizeof(MonitorInfo))
+    clip = wintypes.RECT()
+    handle = user32.MonitorFromPoint(origin, 0)
+    if not handle or not user32.GetMonitorInfoW(handle, ctypes.byref(monitor)):
+        return None
+    if not user32.GetClipCursor(ctypes.byref(clip)):
+        return None
+    left, right = max(monitor.bounds.left, clip.left), min(monitor.bounds.right, clip.right)
+    x = origin.x + direction
+    if not left <= x < right:
+        x = origin.x - direction
+    if not left <= x < right:
+        return None
+
+    desktop_left = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
+    desktop_top = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
+    width = user32.GetSystemMetrics(SM_CXVIRTUALSCREEN)
+    height = user32.GetSystemMetrics(SM_CYVIRTUALSCREEN)
+    dx, dy = x - desktop_left, origin.y - desktop_top
+    if not (0 <= dx < width <= 65536 and 0 <= dy < height <= 65536):
+        return None
+    # Target the center of the pixel's interval in Windows' 16-bit absolute space.
+    return MouseInput(dx=(2 * dx + 1) * 32768 // width,
+                      dy=(2 * dy + 1) * 32768 // height,
+                      flags=MOUSEEVENTF_MOVE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_ABSOLUTE)
 
 
 def enable_monitor_dpi_awareness():

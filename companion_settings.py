@@ -5,7 +5,7 @@ from tkinter import ttk
 from queue import Empty
 
 from companion_reminders import CARE_LABELS
-from companion_windows import HOTKEY_LABELS
+from companion_windows import AWAKE_IDLE_SECONDS, HOTKEY_LABELS
 
 
 class SettingsWindow:
@@ -30,6 +30,7 @@ class SettingsWindow:
         self.bubbles = tk.BooleanVar(self.window, app.show_bubbles)
         self.reduced = tk.BooleanVar(self.window, app.reduced_motion)
         self.awake = tk.BooleanVar(self.window, app.jiggler.active)
+        self.awake_input = tk.BooleanVar(self.window, app.awake_input_enabled)
         self.enabled = tk.BooleanVar(self.window, app.reminders_enabled)
         self.intervals = {key: tk.StringVar(self.window, str(minutes))
                           for key, minutes in app.care.intervals.items()}
@@ -78,7 +79,12 @@ class SettingsWindow:
                                                ("Reduce motion", self.reduced)), 3):
             ttk.Checkbutton(tab, text=label, variable=value).grid(row=row, columnspan=2, sticky="w", pady=5)
         ttk.Checkbutton(tab, text="Awake mode (keeps Windows and the display awake)", variable=self.awake,
-                        command=self.app.toggle_jiggler).grid(row=5, columnspan=2, sticky="w", pady=5)
+                        command=lambda: self.app.set_awake_mode(self.awake.get())).grid(
+                            row=5, columnspan=2, sticky="w", pady=5)
+        ttk.Checkbutton(tab, text=f"Simulate input after {AWAKE_IDLE_SECONDS} seconds idle",
+                        variable=self.awake_input).grid(row=6, columnspan=2, sticky="w")
+        ttk.Label(tab, text="Mouse nudges move the pointer one pixel. Ctrl goes only to Desktop Companion.",
+                  wraplength=340).grid(row=7, columnspan=2, sticky="w", pady=(4, 0))
 
     def _build_reminders(self):
         tab = self.reminders_tab = self._tab("Reminders")
@@ -166,6 +172,7 @@ class SettingsWindow:
         for key, text in shortcuts.items():
             self.shortcuts[key].set(text)
         self.app.focus_minutes = minutes
+        self.app.awake_input_enabled = self.awake_input.get()
         self.app.apply_companion_settings(self.character.get(), self.size.get(), self.motion.get(),
                                           self.bubbles.get(), self.reduced.get())
         saved = self.app.set_care_schedule(intervals, self.enabled.get(), actions=actions)

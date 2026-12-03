@@ -1,5 +1,7 @@
 """Windows regression checks for the shared app's interactive workflows."""
 
+import ctypes
+from ctypes import wintypes
 import json
 from pathlib import Path
 import subprocess
@@ -14,7 +16,87 @@ from companion_reminders import CARE_DEFAULTS, CareSchedule, read_care_preferenc
 from companion_robot import ROBOT_ACTIONS, ROBOT_FINISHES, render_pip
 from companion_windows import CompanionInstance, HOTKEY_DEFAULTS, WorkArea, enable_monitor_dpi_awareness, kernel32, user32
 import desktop_companion as companion
+import companion_windows as windows
 
+
+class AwakeInputTests(unittest.TestCase):
+    def test_nudges_only_when_awake_idle_and_input_is_released(self):
+        awake = windows.AwakeMode()
+        with (patch.object(windows, "monotonic", return_value=100),
+              patch.object(windows.kernel32, "SetThreadExecutionState", return_value=1),
+              patch.object(windows, "session_is_idle", return_value=True) as idle,
+              patch.object(windows.user32, "GetAsyncKeyState", return_value=0) as held,
+              patch.object(windows.user32, "GetCursorPos", return_value=1),
+              patch.object(windows, "one_pixel_nudge",
+                           side_effect=lambda point, direction: windows.MouseInput(dx=100 + direction)),
+              patch.object(windows.user32, "SendInput", return_value=1) as send):
+            self.assertFalse(awake.nudge_if_idle(100))
+            awake.set_active(True)
+            self.assertFalse(awake.nudge_if_idle(139))
+            idle.side_effect = (True, False)
+            self.assertFalse(awake.nudge_if_idle(140))
+            idle.side_effect = None
+            held.return_value = 0x8000
+            self.assertFalse(awake.nudge_if_idle(141))
+            held.return_value = 0
+            send.assert_not_called()
+            self.assertTrue(awake.nudge_if_idle(142))
+            count, pointer, size = send.call_args.args
+            event = ctypes.cast(pointer, ctypes.POINTER(windows.MouseInputEvent)).contents
+            self.assertEqual((count, event.type, event.mouse.dx), (1, windows.INPUT_MOUSE, 101))
+            self.assertEqual(size, 40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28)
+            self.assertFalse(awake.nudge_if_idle(181))
+            self.assertTrue(awake.nudge_if_idle(182))
+            event = ctypes.cast(send.call_args.args[1], ctypes.POINTER(windows.MouseInputEvent)).contents
+            self.assertEqual(event.mouse.dx, 99)
+            awake.set_active(False)
+            self.assertFalse(awake.nudge_if_idle(300))
+
+    def test_absolute_nudge_stays_inside_the_current_monitor_and_cursor_clip(self):
+        monitor_bounds = wintypes.RECT(-1920, 0, 0, 1080)
+        clip_bounds = wintypes.RECT(-1920, 0, -100, 1080)
+        metrics = {76: -1920, 77: 0, 78: 3840, 79: 1080}
+
+        def monitor_info(handle, pointer):
+            ctypes.cast(pointer, ctypes.POINTER(windows.MonitorInfo)).contents.bounds = monitor_bounds
+            return 1
+
+        def cursor_clip(pointer):
+            ctypes.memmove(pointer, ctypes.byref(clip_bounds), ctypes.sizeof(clip_bounds))
+            return 1
+
+        with (patch.object(windows.user32, "MonitorFromPoint", return_value=1),
+              patch.object(windows.user32, "GetMonitorInfoW", side_effect=monitor_info),
+              patch.object(windows.user32, "GetClipCursor", side_effect=cursor_clip),
+              patch.object(windows.user32, "GetSystemMetrics", side_effect=metrics.__getitem__)):
+            for origin, direction, expected in ((-1920, -1, -1919), (-101, 1, -102), (-300, 1, -299)):
+                with self.subTest(origin=origin):
+                    target = windows.one_pixel_nudge(wintypes.POINT(origin, 321), direction)
+                    self.assertEqual(target.flags, 0xC001)
+                    self.assertEqual(target.dx * 3840 // 65536 - 1920, expected)
+                    self.assertEqual(target.dy * 1080 // 65536, 321)
+            clip_bounds.left = -101
+            self.assertIsNone(windows.one_pixel_nudge(wintypes.POINT(-101, 321), 1))
+
+    def test_session_input_restarts_the_full_idle_wait(self):
+        last_input_tick = 20_000
+
+        def get_last_input(pointer):
+            ctypes.cast(pointer, ctypes.POINTER(windows.LastInputInfo)).contents.tick = last_input_tick
+            return 1
+
+        with (patch.object(windows.user32, "GetLastInputInfo", side_effect=get_last_input),
+              patch.object(windows.kernel32, "GetTickCount") as tick):
+            tick.return_value = 59_999
+            self.assertFalse(windows.session_is_idle())
+            tick.return_value = 60_000
+            self.assertTrue(windows.session_is_idle())
+            last_input_tick = 60_000
+            self.assertFalse(windows.session_is_idle())
+            tick.return_value = 99_999
+            self.assertFalse(windows.session_is_idle())
+            tick.return_value = 100_000
+            self.assertTrue(windows.session_is_idle())
 
 class ReminderTests(unittest.TestCase):
     def test_independent_deadlines_snooze_skip_and_done(self):
@@ -126,12 +208,58 @@ class WindowsWorkflows(unittest.TestCase):
         turn()
         self.assertGreater(app.frame, 0)
         self.assertFalse(app.jiggler.active)
+        with (patch.object(app.jiggler, "nudge_if_idle", return_value=True) as nudge,
+              patch.object(app.root, "focus_displayof", return_value=None) as focus,
+              patch.object(app.root, "after")):
+            app.jiggler.active = True
+            try:
+                app._check_controls()
+                nudge.assert_called_once()
+                focus.assert_called_once()
+                delivered = []
+                focus.return_value = SimpleNamespace(event_generate=delivered.append)
+                app._check_controls()
+                self.assertEqual(delivered, ["<KeyPress-Control_L>", "<KeyRelease-Control_L>"])
+                app.awake_input_enabled = False
+                app._check_controls()
+                self.assertEqual(nudge.call_count, 2)
+                app.awake_input_enabled = True
+                with patch.object(app, "focus_deadline", float("inf")):
+                    app._check_controls()
+                self.assertEqual(nudge.call_count, 2)
+            finally:
+                app.jiggler.active = False
+                app.awake_input_enabled = True
         with patch.object(kernel32, "SetThreadExecutionState", return_value=1) as execution_state:
             app.toggle_jiggler()
             self.assertTrue(app.jiggler.active)
+            self.assertTrue(app.tray_icon.title.endswith("Awake Mode On"))
+            awake_item = next(item for item in app.tray_icon.menu if item.text.startswith("Awake Mode"))
+            self.assertTrue(awake_item.checked)
+            app.toggle_visibility()
+            app.tray_icon.menu(app.tray_icon)
+            turn()
+            self.assertTrue(app.visible)
+            self.assertTrue(app.jiggler.active)
             app.toggle_jiggler()
             self.assertFalse(app.jiggler.active)
+            self.assertFalse(awake_item.checked)
             self.assertEqual(execution_state.call_args_list, [call(0x80000003), call(0x80000000)])
+        app.open_settings()
+        settings = app.settings
+        tab = settings.tabs.nametowidget(settings.tabs.select())
+        checkbox = next(widget for widget in tab.winfo_children()
+                        if widget.winfo_class() == "TCheckbutton" and widget.cget("text").startswith("Awake mode"))
+        with patch.object(kernel32, "SetThreadExecutionState", side_effect=(0, 1, 1)):
+            checkbox.invoke()
+            self.assertFalse(settings.awake.get())
+            self.assertIn("Windows could not turn on Awake mode", settings.status.get())
+            checkbox.invoke()
+            self.assertTrue(settings.awake.get())
+            self.assertEqual(settings.status.get(), "Awake mode is on.")
+            checkbox.invoke()
+            self.assertFalse(settings.awake.get())
+        settings.close()
         self.assertEqual(app.care.intervals["eye"], 15)
         prior_clicks = app.root.bind("<Button-1>")
         menu_event = SimpleNamespace(x_root=app.x + 20, y_root=app.y + 22)

@@ -16,7 +16,7 @@ Unified Flagship Desktop Companion featuring:
 """
 
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
 import random
 import math
 import time
@@ -1477,6 +1477,7 @@ class DesktopCompanionApp:
         # Renderer and Awake mode
         self.renderer = UniversalCompanionRenderer(self.current_char, self.pet_w, self.pet_h, self.tcolor)
         self.jiggler = AwakeMode()
+        self.awake_input_enabled = self.saved_state.get("awake_input_enabled", True) is not False
 
         self.context_menu = None
 
@@ -1521,6 +1522,7 @@ class DesktopCompanionApp:
             "robot_finish": self.robot_finish,
             "size_name": self.size_name,
             "show_bubbles": self.show_bubbles,
+            "awake_input_enabled": self.awake_input_enabled,
             "reminders_enabled": self.reminders_enabled,
             "reminder_intervals": self.care.intervals,
             "reminder_actions": sorted(self.care.actions),
@@ -1712,16 +1714,26 @@ class DesktopCompanionApp:
         self._update_tray()
 
     def toggle_jiggler(self):
-        state = self.jiggler.set_active(not self.jiggler.active)
-        self._on_jiggler_toggle(state)
+        self.set_awake_mode(not self.jiggler.active)
+
+    def set_awake_mode(self, enabled):
+        state = self.jiggler.set_active(enabled)
+        self._update_tray()
+        if self.settings:
+            self.settings.awake.set(state)
+        if enabled != state:
+            action = "turn on" if enabled else "turn off"
+            error = f"Windows could not {action} Awake mode. Try again."
+            if self.settings:
+                self.settings.status.set(error)
+            else:
+                messagebox.showwarning("Awake mode", error, parent=self.root)
+            return
+        if self.settings:
+            self.settings.status.set(f"Awake mode is {'on' if state else 'off'}.")
         msg = ("Domain Active! ⚡" if self.current_char in ("Beru", "Igris") else \
                ("Spidey Vigilance Active! 🕷️" if self.current_char == "Spiderman" else "Awake Mode ON! ⚡")) if state else "Resting ~ 💤"
         self.say(msg, 35)
-
-    def _on_jiggler_toggle(self, active):
-        self._update_tray()
-        if self.settings:
-            self.settings.awake.set(active)
 
     def toggle_visibility(self):
         if self.visible:
@@ -1858,6 +1870,13 @@ class DesktopCompanionApp:
         for action in self.hotkeys.drain():
             self.hotkey_actions[action]()
         now = time.monotonic()
+        if (self.jiggler.active and self.awake_input_enabled and self.focus_deadline is None
+                and not self.is_dragging and not (self.context_menu and self.context_menu.win.winfo_exists())):
+            if self.jiggler.nudge_if_idle(now):
+                focused = self.root.focus_displayof()
+                if focused is not None:
+                    focused.event_generate("<KeyPress-Control_L>")
+                    focused.event_generate("<KeyRelease-Control_L>")
         if now >= self.refresh_displays_at:
             self._refresh_work_areas()
             self.refresh_displays_at = now + 1
@@ -1983,7 +2002,7 @@ class DesktopCompanionApp:
             {
                 "type": "header",
                 "title": "👑 DESKTOP COMPANION",
-                "subtitle": f"{self.current_char} • {'● AWAKE' if is_awake else '○ SLEEP'}",
+                "subtitle": f"{self.current_char} • Awake mode {'on' if is_awake else 'off'}",
                 "icon_img": self.menu_header_icon
             },
             {
@@ -2495,7 +2514,10 @@ class DesktopCompanionApp:
         )
 
         tray_menu = pystray.Menu(
-            pystray.MenuItem(lambda item: tray_shortcut("Toggle Awake / Domain", "awake"), on_toggle, default=True),
+            pystray.MenuItem("Show Companion", lambda: self.root.after(0, self.show_companion),
+                             default=True, visible=False),
+            pystray.MenuItem(lambda item: tray_shortcut("Awake Mode", "awake"), on_toggle,
+                             checked=lambda item: self.jiggler.active),
             pystray.MenuItem("Settings", on_settings),
             pystray.MenuItem(lambda item: "Focus Session (Running)" if self.focus_deadline is not None else "Focus Session", on_focus),
             pystray.MenuItem("🌍 Floor Gravity (Bottom Roam)", lambda item: on_gravity(), checked=lambda item: self.gravity_enabled),
@@ -2511,7 +2533,7 @@ class DesktopCompanionApp:
         self.tray_icon = pystray.Icon(
             "desktop_companion",
             self._create_tray_image(),
-            f"Desktop Companion ({self.current_char})",
+            self._tray_title(),
             tray_menu
         )
 
@@ -2548,11 +2570,15 @@ class DesktopCompanionApp:
         d.ellipse([44, 44, 58, 58], fill=dot_col)
         return img
 
+    def _tray_title(self):
+        state = "On" if self.jiggler.active else "Off"
+        return f"Desktop Companion ({self.current_char}) - Awake Mode {state}"
+
     def _update_tray(self):
         try:
             if hasattr(self, "tray_icon") and self.tray_icon:
+                self.tray_icon.title = self._tray_title()
                 self.tray_icon.icon = self._create_tray_image()
-                self.tray_icon.title = f"Desktop Companion ({self.current_char}) - {'AWAKE' if self.jiggler.active else 'SLEEP'}"
                 self.tray_icon.update_menu()
         except Exception:
             pass

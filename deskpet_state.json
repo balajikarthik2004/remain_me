@@ -25,11 +25,11 @@
       "done": false
     }
   ],
-  "character": "Pip",
+  "character": "Puppy",
   "size_name": "Medium",
   "show_bubbles": false,
-  "x": 1640,
-  "y": 842,
+  "x": 1577,
+  "y": 800,
   "reminders_enabled": false,
   "reminder_interval_mins": 15,
   "gravity_enabled": false,
@@ -51,8 +51,16 @@
   "focus_minutes": 25,
   "monitor": "\\\\.\\DISPLAY1",
   "monitor_offset": [
-    1640,
-    842
+    1577,
+    800
   ],
-  "robot_finish": "Lagoon"
+  "robot_finish": "Lagoon",
+  "reminder_actions": [
+    "coffee",
+    "eye",
+    "posture",
+    "walk",
+    "water"
+  ],
+  "awake_input_enabled": true
 }
